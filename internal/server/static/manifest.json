@@ -1,0 +1,25 @@
+{
+  "name": "Local Content Share",
+  "short_name": "Local Content Share",
+  "description": "Self-hosted snippets, file sharing, quick tasks, and resource library",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#11111b",
+  "theme_color": "#11111b",
+  "icons": [
+    { "src": "/static/icons/logo.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "share_target": {
+    "action": "/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        { "name": "files", "accept": ["*/*"] }
+      ]
+    }
+  }
+}

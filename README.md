@@ -1,154 +1,100 @@
 <div align="center">
-  <img src="assets/logo.svg" alt="Local Content Share Logo" width="200">
+  <img src="internal/server/static/icons/logo.svg" alt="Local Content Share Logo" width="200">
   <h1>Local Content Share</h1>
 
-  <a href="https://github.com/tanq16/local-content-share/actions/workflows/binary-build.yml"><img alt="Build Workflow" src="https://github.com/tanq16/local-content-share/actions/workflows/binary-build.yml/badge.svg"></a>&nbsp;<a href="https://github.com/tanq16/local-content-share/actions/workflows/docker-publish.yml"><img alt="Container Workflow" src="https://github.com/tanq16/local-content-share/actions/workflows/docker-publish.yml/badge.svg"></a><br>
-  <a href="https://github.com/Tanq16/local-content-share/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/tanq16/local-content-share"></a>&nbsp;<a href="https://hub.docker.com/r/tanq16/local-content-share"><img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/tanq16/local-content-share"></a><br><br>
-  <a href="#screenshots">Screenshots</a> &bull; <a href="#installation-and-usage">Install & Use</a> &bull; <a href="#tips-and-notes">Tips & Notes</a>
+  <a href="https://github.com/Tanq16/local-content-share/actions/workflows/release.yaml"><img alt="Build Workflow" src="https://github.com/Tanq16/local-content-share/actions/workflows/release.yaml/badge.svg"></a>&nbsp;<a href="https://github.com/Tanq16/local-content-share/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/Tanq16/local-content-share"></a>&nbsp;<a href="https://hub.docker.com/r/tanq16/local-content-share"><img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/tanq16/local-content-share"></a><br><br>
+  <a href="#features">Features</a> &bull; <a href="#install">Install</a> &bull; <a href="#usage">Usage</a> &bull; <a href="#notes">Notes</a>
 </div>
 
 ---
 
-A simple & elegant self-hosted app for **storing/sharing text snippets, files, and links** in your **local network** with **no setup on client devices**. Think of this as an *all-in-one alternative* to **airdrop**, **local-pastebin**, and a **scratchpad**. The primary features are:
-
-- Make plain text **snippets** available to **view/share** on any device in the local network
-- **Upload files** and make them available to **view/download** on any device in the local network
-- **Store links** to **share** in last in, first show order in its own section
-- Built-in **Notepad** with **Markdown** editing and preview capabilities
-- **Rename** text snippets and files uploaded to easily find them in the UI
-- **Edit** text snippets to modify their content as needed
-- **Multi-file** **drag-n-drop** support for uploading files
-- Configurable **expiration (or TTL, i.e., time to live)** per file/snippet for Never, 1 hour, 4 hours, 1 day, or Custom
-- Use of **SSE** to automatically inform all clients of new/deleted/edited files
-- Completely **local assets**, so the app works in your network even without internet
-- **Multi-arch** (x86-64 and ARM64) **Docker image** for **homelab** deployments
-- Frontend accessible via **browsers** and as a **PWA** (progressive web apps)
-- Clean, modern interface with **automatic light/dark** Catppuccin themed UI that looks good on mobile too
-
-Make sure to look into [Tips & Notes](#tips-and-notes) if you have questions about individual functionalities.
+Local Content Share is a self-hosted web app for sharing snippets, files, quick tasks, and organized links across devices on a local network. It embeds all frontend assets in one Go binary so it works offline without third-party CDNs. It is built for trusted homelab networks, not as a multi-user cloud drive.
 
 > [!NOTE]
-> This application is meant to be deployed within your homelab only. There is no authentication mechanism implemented. If you are exposing to the public, ensure there is authentication fronting it and non-destructive users using it.
+> Local Content Share includes no authentication. Deploy it inside a private LAN or Tailscale network, or place an authenticating reverse proxy in front of it.
 
-## Screenshots
+## Features
 
-| | Desktop View | Mobile View |
-| --- | --- | --- |
-| Light | <img src="assets/dlight.png" alt="Light"> | <img src="assets/mlight.png" alt="Light"> |
-| Dark | <img src="assets/ddark.png" alt="Dark"> | <img src="assets/mdark.png" alt="Dark"> |
+- **Dashboard**: Share Markdown snippets (with syntax highlighting and Mermaid diagrams) and upload files via drag-and-drop, clipboard paste, file picker, or the PWA Share Target.
+- **Inline media viewers**: Preview images, videos (with range seeking), and PDFs full screen without leaving the app, or copy direct download links.
+- **Bulk operations and expiry**: Pin cards to the top, sort and filter by type, set preset or custom UTC expirations, and bulk-download selected items as a ZIP archive.
+- **Quick Tasks**: Track short checklists in the Dashboard sidebar with one-click completion and clear-done actions.
+- **Resources**: Organize links into nested slash-separated paths with fuzzy path autocomplete, live search, and on-demand server-side health checks.
+- **Live sync and backup**: Server-Sent Events keep open browsers in sync automatically, and Settings supports JSON export and import for both snippets and resources.
+- **Self-contained PWA**: Ships dark (Catppuccin Mocha) and light themes, custom cursor and caret controls, and fully embedded fonts, icons, and libraries.
 
-## Installation and Usage
+## Install
 
-### Using Docker (Recommended for Self-Hosting)
-
-Use `docker` CLI one liner and setup a persistence directory (so a container failure does not delete your data):
+### Docker
 
 ```bash
-mkdir $HOME/.localcontentshare
+mkdir -p $HOME/.local-content-share
 ```
 ```bash
-docker run --name local-content-share \
+docker run -d --name local-content-share \
   -p 8080:8080 \
-  -v $HOME/.localcontentshare:/app/data \
-  tanq16/local-content-share:main
+  -v $HOME/.local-content-share:/data \
+  tanq16/local-content-share:latest
 ```
 
-The application will be available at `http://localhost:8080` (or your server IP).
+On Linux, add `--user "$(id -u):$(id -g)"` so files in the mounted folder stay owned by your user.
 
-You can also use the following compose file with container managers like Portainer and Dockge (remember to change the mounted volume):
+Available at `http://localhost:8080`. The same setup as a compose file:
 
 ```yaml
 services:
-  contentshare:
-    image: tanq16/local-content-share:main
+  local-content-share:
+    image: tanq16/local-content-share:latest
     container_name: local-content-share
-    volumes:
-      - /home/tanq/lcshare:/app/data # Change as needed
+    user: "${PUID:-0}:${PGID:-0}" # on Linux, set PUID and PGID in .env
+    restart: unless-stopped
     ports:
-      - 8080:8080
+      - "8080:8080"
+    volumes:
+      - ./data:/data # change as needed
+    environment:
+      - TZ=UTC
 ```
 
-### Using Binary
+### Binary
 
-Download the appropriate binary for your system from the [latest release](https://github.com/tanq16/local-content-share/releases/latest).
-
-Make the binary executable (for Linux/macOS) with `chmod +x local-content-share-*` and then run the binary with `./local-content-share-*`. The application will be available at `http://localhost:8080`.
-
-### Local development
-
-With `Go 1.23+` installed, run the following to download the binary to your GOBIN:
+Download the binary for Linux or macOS (`amd64` or `arm64`) from the [latest release](https://github.com/Tanq16/local-content-share/releases/latest), make it executable, and run it:
 
 ```bash
-go install github.com/tanq16/local-content-share@latest
+chmod +x local-content-share-linux-amd64
+./local-content-share-linux-amd64 -listen 0.0.0.0:8080
 ```
 
-Or, you can build from source like so:
+### Building from source
+
+Requires Go 1.27+, `make`, and `curl`:
 
 ```bash
-git clone https://github.com/tanq16/local-content-share.git && \
-cd local-content-share && \
-go build .
+git clone https://github.com/Tanq16/local-content-share.git
+cd local-content-share
+make build
 ```
 
-## Tips and Notes
+## Usage
 
-- To share text content:
-   - Type or paste your text in the text area (the upload button will change to a submit button)
-   - (OPTIONAL) type the name of the snippet (otherwise it will name it as a time string)
-   - Click the submit button (looks like the telegram arrow) to upload the snippet
-- To rename files or text snippets:
-   - Click the cursor (i-beam) icon and provide the new name
-   - It will automatically prepend 4 random digits if the name isn't unique
-- To edit existing snippets:
-   - Click the pen icon and it will populate the expandable text area with the content
-   - Write the new content and click accept or deny (check or cross) in the same text area
-   - On accepting, it will edit the content; on denying, it will refresh the page
-- To share files:
-   - Click the upload button and select your file
-   - OR drag and drop your file (even multiple files) to the text area
-   - OR click into the text area and paste a file or screenshot from clipboard
-   - It will automatically append 4 random digits if filename isn't unique
-- To view content, click the eye icon:
-   - For text content, it shows the raw text, which can be copied with a button on top
-   - For files, it shows raw text, images, PDFs, etc. (basically whatever the browser will do)
-- To download files, click the download icon
-- To delete content, click the trash icon
-- To set expiration for a file or snippet
-   - Click the clock icon with the "Never" text (signifying no expiry) to cycle between times
-   - For a non-"Never" expiration, the file will automatically be removed after the specified period
-   - Set the cycling button to 1 hour, 4 hours, 1 day, or Custom before adding a snippet or file
-      - The Custom option will prompt to ask for the expiry after you click submit/upload
-      - The value for custom expiration can be of the format `NT` (eg. `34m`, `3w`, `2M`, `11d`)
-      - N is the number and T is the time denomination (m=minute, h=hour, d=day, w=week, M=month, y=year)
-   - Use the `DEFAULT_EXPIRY` environment variable to set a default expiration (follows format of Custom specified above)
-      - This value will be set as default on the home page instead of `Never`
-      - The other options will still be available by cycling if needed
-- The Notepad is for writing something quickly and getting back to it from any device
-   - It supports both markdown edit and preview modes
-   - Content is automatically saved upon inactivity in the backend and will load as is on any device
+### Flags
 
-### A Note on Reverse Proxies
+| Flag | Default | Description |
+|---|---|---|
+| `-config` | `~/.config/local-content-share` | Directory storing JSON state files and uploaded file blobs |
+| `-listen` | `127.0.0.1:8080` | Address and port the HTTP server binds to (Docker sets `0.0.0.0:8080`) |
+| `-debug` | `false` | Emit debug-level logs to stderr |
 
-Reverse proxies are fairly common in homelab settings to assign SSL certificates and use domains. The reason for this note is that some reverse proxy settings may interfere with the functioning of this app. Primarily, there are 2 features that could be affected:
+### Shortcuts
 
-- File Size: reverse proxy software may impose a limit on file sizes, but Local Content Share does not
-- Upload Progress: file upload progress for large files may not be visible until the file has been uploaded because of buffering setups on rever proxy software
+- `/` focuses search on Dashboard or Resources.
+- `n` focuses the snippet composer on Dashboard.
+- `Cmd/Ctrl+V` anywhere on Dashboard pastes files to upload or text into the composer.
+- `Escape` closes popovers, modals, and mobile drawers.
 
-Following is a sample fix for Nginx Proxy Manager, please look into equivalent settings for other reverse proxy setups like Caddy.
+## Notes
 
-For the associated proxy host in NPM, click Edit and visit the Advanced tab. There, paste the following custom configuration:
-
-```
-client_max_body_size 5G;
-proxy_request_buffering off;
-proxy_buffering off;
-proxy_read_timeout 3600s;
-proxy_send_timeout 3600s;
-proxy_connect_timeout 3600s;
-```
-
-This configuration will set the maximum accept size for file transfer through NPM as 5 GB and will also disable buffering so interaction will take place directly with Local Content Share.
-
-### Backend Data Structure
-
-The application creates a `data` directory to store all uploaded files, text snippets, notepad notes, and links (in `files/`, `text/`, `md.file`, and `links.file` respectively). File expirations are saved in an `expiration.json` file in the data directory. Make sure the application has write permissions for the directory where it runs.
+- **Storage layout**: State is stored atomically in `drafts.json`, `tasks.json`, `links.json`, and `settings.json` inside `-config`. Uploaded files are stored under `blobs/<id>.blob` with their original filenames kept in metadata.
+- **Expiration behavior**: Expirations are stored in UTC and displayed in each browser's local timezone. Items past their expiration move behind a collapsed divider on the Dashboard until extended or deleted.
+- **Reverse proxies**: Disable proxy request and response buffering and raise the maximum body size (such as `client_max_body_size 1G; proxy_buffering off; proxy_request_buffering off;` in Nginx) so SSE updates and large file uploads stream without delay.
+- **Upload limits**: Multipart uploads stream directly to disk with a 1 GiB per-request limit.
