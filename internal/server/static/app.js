@@ -1,0 +1,2447 @@
+const PDFJS = '/static/js/pdfjs';
+const DRAFT_COLORS = ['neutral', 'mauve', 'lavender', 'blue', 'teal', 'green', 'yellow', 'peach', 'red', 'pink'];
+const EXPIRY_PRESETS = [
+    { value: 'never', label: 'Never' },
+    { value: '1h', label: '1h' },
+    { value: '4h', label: '4h' },
+    { value: '1d', label: '1d' },
+    { value: '1w', label: '1w' },
+    { value: '1m', label: '1m' },
+    { value: 'custom', label: 'Custom' },
+];
+const EXPIRY_OPTIONS = [
+    { value: 'never', label: 'Never expires' },
+    { value: '1h', label: '1 hour' },
+    { value: '4h', label: '4 hours' },
+    { value: '1d', label: '1 day' },
+    { value: '1w', label: '1 week' },
+    { value: '1m', label: '1 month' },
+    { value: 'custom', label: 'Pick a date' },
+];
+const SORT_KEY = 'lcs.sort';
+
+const $$ = (sel, root = document) => root.querySelectorAll(sel);
+const fillIcon = (name, cls) => `<i data-icon="${name}" class="${cls} fill-current"></i>`;
+const playIcons = (key, cls) => `<span data-when="${key}-paused" class="inline-flex">${fillIcon('play', `${cls} translate-x-px`)}</span><span data-when="${key}-playing" class="inline-flex" hidden>${fillIcon('pause', cls)}</span>`;
+const showWhen = (key, playing) => {
+    $$(`[data-when="${key}-playing"]`).forEach((e) => { e.hidden = !playing; });
+    $$(`[data-when="${key}-paused"]`).forEach((e) => { e.hidden = playing; });
+};
+
+const safeURL = (value) => {
+    try {
+        const u = new URL(value, location.origin);
+        return ['http:', 'https:'].includes(u.protocol) ? u.href : '#';
+    } catch {
+        return '#';
+    }
+};
+
+const hostOf = (value) => {
+    try {
+        return new URL(value).host;
+    } catch {
+        return value;
+    }
+};
+
+const fmtSize = (bytes) => {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+    return `${(n / 1024 ** 3).toFixed(2)} GB`;
+};
+
+const fmtAge = (iso) => {
+    if (!iso) return '';
+    const diff = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+    if (diff < 60) return 'just now';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return `${Math.floor(diff / 86400)}d ago`;
+};
+
+const isExpired = (d) => Boolean(d.expiresAt && new Date(d.expiresAt).getTime() <= Date.now());
+
+const fmtExpiry = (iso) => {
+    if (!iso) return null;
+    const ms = new Date(iso).getTime() - Date.now();
+    const local = new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    if (ms <= 0) return { label: 'Expired', tone: 'red', tip: `Expired ${local}` };
+    const mins = Math.ceil(ms / 60000);
+    if (mins < 60) return { label: `${mins}m left`, tone: 'peach', tip: `Expires ${local}` };
+    const hrs = Math.round(ms / 3600000);
+    if (hrs < 24) return { label: `${hrs}h left`, tone: 'peach', tip: `Expires ${local}` };
+    const days = Math.round(ms / 86400000);
+    return { label: `${days}d left`, tone: 'neutral', tip: `Expires ${local}` };
+};
+
+const computeExpiryISO = (preset, dateStr, timeStr) => {
+    if (!preset || preset === 'never') return null;
+    const now = Date.now();
+    const map = { '1h': 3600e3, '4h': 4 * 3600e3, '1d': 86400e3, '1w': 7 * 86400e3, '1m': 30 * 86400e3 };
+    if (map[preset]) return new Date(now + map[preset]).toISOString();
+    if (preset === 'custom' && dateStr) {
+        const t = timeStr || '23:59';
+        const d = new Date(`${dateStr}T${t}`);
+        if (!Number.isNaN(d.getTime())) return d.toISOString();
+    }
+    return null;
+};
+
+const describeExpiry = (preset, dateStr, timeStr) => {
+    const iso = computeExpiryISO(preset, dateStr, timeStr);
+    if (!iso) return preset === 'custom' ? 'Choose a date and time in your local timezone.' : 'Does not expire automatically.';
+    const formatted = new Date(iso).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    return `Expires ${formatted}`;
+};
+
+let lastLocalWrite = 0;
+
+async function api(url, opts = {}) {
+    if (opts.method && opts.method !== 'GET') lastLocalWrite = Date.now();
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+        const raw = (await res.text()).trim();
+        let msg = raw;
+        try { msg = JSON.parse(raw).error || raw; } catch {}
+        throw new Error(msg || `Request failed (${res.status})`);
+    }
+    if (res.status === 204) return null;
+    return res.json();
+}
+
+const mermaidConfig = () => {
+    const css = getComputedStyle(document.documentElement);
+    const c = (name) => css.getPropertyValue(`--ctp-${name}`).trim();
+    return {
+        startOnLoad: false,
+        theme: 'base',
+        look: 'classic',
+        layout: 'dagre',
+        fontFamily: 'Inter',
+        ...Object.fromEntries(['flowchart', 'sequence', 'gantt', 'pie', 'gitGraph', 'state', 'timeline', 'mindmap'].map((d) => [d, { useMaxWidth: false }])),
+        themeVariables: {
+            darkMode: !document.documentElement.classList.contains('light'),
+            background: c('base'),
+            mainBkg: c('base'),
+            primaryColor: c('surface0'),
+            primaryTextColor: c('text'),
+            primaryBorderColor: c('blue'),
+            secondaryColor: c('surface1'),
+            secondaryTextColor: c('text'),
+            secondaryBorderColor: c('overlay1'),
+            tertiaryColor: c('surface0'),
+            tertiaryTextColor: c('text'),
+            tertiaryBorderColor: c('surface2'),
+            lineColor: c('blue'),
+            arrowheadColor: c('blue'),
+            textColor: c('text'),
+            titleColor: c('mauve'),
+            nodeBkg: c('surface0'),
+            nodeBorder: c('blue'),
+            clusterBkg: c('mantle'),
+            clusterBorder: c('surface2'),
+            defaultLinkColor: c('blue'),
+            edgeLabelBackground: c('surface0'),
+            nodeTextColor: c('text'),
+        },
+    };
+};
+
+const md = {
+    loading: null,
+    pending: [],
+    draining: false,
+
+    slug(text) {
+        return String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
+    },
+
+    ready() {
+        md.loading ??= ui.load('/static/js/marked.umd.js', '/static/js/purify.min.js', '/static/js/highlight.min.js')
+            .then(() => md.init())
+            .catch((err) => {
+                md.loading = null;
+                throw err;
+            });
+        return md.loading;
+    },
+
+    init() {
+        const icons = { tip: 'lightbulb', info: 'info', danger: 'triangle-alert', warning: 'triangle-alert', note: 'sticky-note' };
+        marked.use({
+            renderer: {
+                code({ text, lang }) {
+                    if (lang === 'mermaid') return `<div class="mermaid" data-scroll data-scroll-cue>${ui.esc(text)}</div>`;
+                    const language = lang && hljs.getLanguage(lang) ? lang : 'plaintext';
+                    return `<div class="group relative"><pre data-scroll data-scroll-cue><code class="hljs language-${language}">${ui.esc(text)}</code></pre></div>`;
+                },
+                checkbox({ checked }) {
+                    return `<span role="checkbox" aria-checked="${checked}" tabindex="0" class="mr-2 inline-flex size-4.5 items-center justify-center rounded-md align-top mt-[calc((1lh-1.125rem)/2)] transition-colors ${checked ? 'bg-mauve text-crust' : 'bg-surface1 hover:bg-surface2'}">${checked ? '<i data-icon="check" class="size-3" stroke-width="3"></i>' : ''}</span>`;
+                },
+                heading({ tokens, depth }) {
+                    const text = this.parser.parseInline(tokens);
+                    return `<h${depth} id="${md.slug(text.replace(/<[^>]*>/g, ''))}">${text}</h${depth}>`;
+                },
+                blockquote(token) {
+                    const body = this.parser.parse(token.tokens);
+                    const match = token.text.match(/^\[!(TIP|NOTE|INFO|WARNING|DANGER)\]/i);
+                    if (!match) return `<blockquote>${body}</blockquote>`;
+                    const type = match[1].toLowerCase();
+                    return `<div class="callout ${type}"><span class="callout-icon"><i data-icon="${icons[type]}"></i></span><div class="callout-content">${body.replace(/<p>\s*\[!\w+\]\s*(?:<br\s*\/?>\s*)?/i, '<p>')}</div></div>`;
+                },
+            },
+        });
+    },
+
+    async render(container, source, { draftId = '', compact = false, mermaidOn = true } = {}) {
+        await md.ready();
+        if (!container.isConnected) return;
+        container.innerHTML = DOMPurify.sanitize(marked.parse(source || '', { gfm: true, breaks: true }), {
+            ADD_ATTR: ['role', 'aria-checked', 'tabindex', 'data-scroll', 'data-scroll-cue', 'data-icon', 'stroke-width'],
+        });
+        const copy = compact ? '' : `<span class="absolute top-2 right-2 ${ui.cls.reveal}">${ui.iconButton('copy', { tip: 'Copy', size: 'sm', variant: 'secondary', attrs: 'data-action="md-copy"' })}</span>`;
+        container.querySelectorAll('.group > pre > code[class*="language-"]').forEach((code) => {
+            const language = code.className.split('language-')[1];
+            if (language && language !== 'plaintext') {
+                try {
+                    code.innerHTML = hljs.highlight(code.textContent, { language }).value;
+                } catch {}
+            }
+            if (compact) {
+                code.parentElement.removeAttribute('data-scroll-cue');
+            } else if (copy) {
+                code.parentElement.insertAdjacentHTML('afterend', copy);
+            }
+        });
+        if (draftId) {
+            container.querySelectorAll('[role="checkbox"]').forEach((box, idx) => {
+                box.dataset.action = 'draft-task';
+                box.dataset.draftId = draftId;
+                box.dataset.taskIndex = String(idx);
+                if (box.getAttribute('aria-checked') === 'true') box.closest('li')?.classList.add('text-overlay0', 'line-through');
+            });
+        }
+        container.querySelectorAll('table').forEach((table) => {
+            const wrap = Object.assign(document.createElement('div'), { className: 'mb-4 overflow-x-auto' });
+            wrap.dataset.scroll = '';
+            wrap.dataset.scrollCue = '';
+            wrap.dataset.table = '';
+            table.replaceWith(wrap);
+            wrap.appendChild(table);
+        });
+        if (mermaidOn) md.mermaid(container);
+        else container.querySelectorAll('.mermaid').forEach((n) => {
+            const pill = document.createElement('div');
+            pill.className = 'mb-2 flex items-center gap-2 rounded-xl bg-base px-3 py-2 font-mono text-xs text-overlay1';
+            pill.innerHTML = '<i data-icon="git-branch" class="size-3.5 shrink-0 text-teal"></i><span>Mermaid diagram · Click to view</span>';
+            n.replaceWith(pill);
+        });
+        ui.icons(container);
+    },
+
+    mermaid(container) {
+        if (!container.isConnected) return;
+        container.querySelectorAll('.mermaid').forEach((n) => {
+            n.dataset.src ??= n.textContent;
+            n.removeAttribute('data-processed');
+            n.textContent = n.dataset.src;
+            md.seen.observe(n);
+        });
+    },
+
+    seen: new IntersectionObserver((entries) => entries.forEach((e) => {
+        if (!e.isIntersecting) return;
+        md.seen.unobserve(e.target);
+        md.pending.push(e.target);
+        md.drain();
+    })),
+
+    fitter: new ResizeObserver((entries) => entries.forEach((e) => md.fit(e.target))),
+
+    fit(node) {
+        const svg = node.querySelector(':scope > svg');
+        if (!node.isConnected || !svg) {
+            md.fitter.unobserve(node);
+            return;
+        }
+        const box = svg.viewBox.baseVal;
+        if (!node.clientWidth || !box?.width) return;
+        const css = getComputedStyle(node);
+        const room = node.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+        const scale = Math.max(0.6, Math.min(1, room / box.width));
+        svg.style.maxWidth = 'none';
+        svg.style.width = `${box.width * scale}px`;
+        svg.style.height = `${box.height * scale}px`;
+    },
+
+    async drain() {
+        if (md.draining) return;
+        md.draining = true;
+        try {
+            await Promise.all([document.fonts.ready, ui.load('/static/js/mermaid.min.js')]);
+            mermaid.initialize(mermaidConfig());
+            while (md.pending.length) {
+                const n = md.pending.shift();
+                if (!n.isConnected || n.hasAttribute('data-processed')) continue;
+                try {
+                    await mermaid.run({ nodes: [n] });
+                    md.fit(n);
+                    md.fitter.observe(n);
+                } catch (err) {
+                    ui.toast(`Diagram failed: ${err.message}`, { tone: 'red', icon: 'circle-alert' });
+                }
+                await new Promise((r) => setTimeout(r));
+            }
+        } catch (err) {
+            ui.toast(`Diagrams failed: ${err.message}`, { tone: 'red', icon: 'circle-alert' });
+        } finally {
+            md.draining = false;
+        }
+    },
+};
+
+const viewerBar = (title, tools = '', close = 'viewer-close') => `<div class="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2 p-3 *:pointer-events-auto">
+    <span class="flex h-10 min-w-0 items-center rounded-full bg-surface0 px-4 max-sm:hidden"><span data-tip="${ui.esc(title)}" data-tip-truncate class="truncate text-sm text-text">${ui.esc(title)}</span></span>
+    ${tools ? `<span class="ml-auto flex h-10 shrink-0 items-center gap-0.5 rounded-full bg-surface0 p-1">${tools}</span>` : '<span class="ml-auto"></span>'}
+    ${ui.iconButton('x', { tip: 'Close', variant: 'secondary', action: close })}
+</div>`;
+
+const divider = '<span class="mx-1 h-5 w-px bg-surface1"></span>';
+
+const openViewer = (html, onClose) => {
+    ui.layer().insertAdjacentHTML('beforeend', html);
+    const el = ui.layer().lastElementChild;
+    const entry = {
+        el,
+        dismissible: true,
+        close() {
+            if (!el.isConnected) return;
+            el.remove();
+            ui.modal.stack.splice(ui.modal.stack.indexOf(entry), 1);
+            onClose?.();
+        },
+    };
+    ui.modal.stack.push(entry);
+    ui.icons(el);
+    return entry;
+};
+
+const reader = {
+    modules: null,
+    view: null,
+    task: null,
+    seq: 0,
+    pinch: 1,
+    abort: null,
+    observer: null,
+    currentSrc: '',
+    currentTitle: '',
+
+    load() {
+        reader.modules ||= (async () => {
+            const css = ui.load(`${PDFJS}/web/pdf_viewer.css`);
+            const lib = await import(`${PDFJS}/build/pdf.min.mjs`);
+            lib.GlobalWorkerOptions.workerSrc = `${PDFJS}/build/pdf.worker.min.mjs`;
+            const viewer = await import(`${PDFJS}/web/pdf_viewer.mjs`);
+            await css;
+            return { lib, viewer };
+        })().catch((err) => {
+            reader.modules = null;
+            throw err;
+        });
+        return reader.modules;
+    },
+
+    tools() {
+        const tool = (icon, tip, action) => ui.iconButton(icon, { tip, size: 'sm', variant: 'inset', action });
+        return `<input name="reader-page" data-reader-page inputmode="numeric" autocomplete="off" aria-label="Page number" class="h-8 w-12 rounded-full bg-surface1 text-center text-sm text-text tabular-nums outline-none transition-shadow focus:ring-2 focus:ring-mauve/40 pointer-coarse:text-[16px]">
+            <span data-reader-count class="px-1.5 text-xs whitespace-nowrap tabular-nums text-overlay1">/ 0</span>${divider}
+            <span class="flex items-center gap-0.5">${tool('zoom-out', 'Zoom out', 'reader-zoom-out')}${tool('move-horizontal', 'Fit to width', 'reader-fit')}${tool('zoom-in', 'Zoom in', 'reader-zoom-in')}</span>${divider}
+            ${tool('external-link', "Open in the browser's viewer", 'reader-open')}`;
+    },
+
+    openModal(draft) {
+        reader.currentSrc = draft.src;
+        reader.currentTitle = draft.title;
+        const entry = openViewer(`<section class="fixed inset-0 z-50 bg-crust">
+            <div data-reader-container data-scroll tabindex="-1" class="absolute inset-0 overflow-auto overscroll-contain outline-none"><div class="pdfViewer pt-16 pb-3"></div></div>
+            <div data-reader-loading class="pointer-events-none absolute inset-0 grid place-items-center text-overlay1">${ui.spinner('size-6')}</div>
+            ${viewerBar(draft.title, reader.tools(), 'viewer-close')}
+        </section>`, () => reader.close());
+        reader.open(entry.el, draft);
+    },
+
+    async open(root, draft) {
+        reader.close();
+        const seq = reader.seq;
+        const container = root.querySelector('[data-reader-container]');
+        const loading = root.querySelector('[data-reader-loading]');
+        const page = root.querySelector('[data-reader-page]');
+        reader.abort = new AbortController();
+        const { signal } = reader.abort;
+        loading.hidden = false;
+        try {
+            const { lib, viewer } = await reader.load();
+            if (seq !== reader.seq) return;
+            const eventBus = new viewer.EventBus();
+            const linkService = new viewer.PDFLinkService({ eventBus, externalLinkTarget: viewer.LinkTarget.BLANK, externalLinkRel: 'noopener noreferrer' });
+            const pdfViewer = new viewer.PDFViewer({ container, viewer: container.firstElementChild, eventBus, linkService, removePageBorders: true, annotationEditorMode: lib.AnnotationEditorType.DISABLE });
+            linkService.setViewer(pdfViewer);
+            eventBus.on('pagesinit', () => {
+                pdfViewer.currentScaleValue = ui.media.mobile() ? 'page-width' : 'auto';
+                container.scrollTop = 0;
+                loading.hidden = true;
+            });
+            eventBus.on('pagechanging', ({ pageNumber }) => { if (document.activeElement !== page) page.value = String(pageNumber); });
+            eventBus.on('scalechanging', ({ presetValue }) => reader.renderFit(root, presetValue));
+            new lib.TouchManager({
+                container,
+                isPinchingDisabled: () => !pdfViewer.pdfDocument,
+                onPinching: (origin, prev, dist) => {
+                    reader.pinch *= dist / prev;
+                    const scale = pdfViewer.currentScale;
+                    if (Math.round(scale * reader.pinch * 100) === Math.round(scale * 100)) return;
+                    pdfViewer.updateScale({ scaleFactor: reader.pinch, origin, drawingDelay: 400 });
+                    reader.pinch = 1;
+                },
+                onPinchEnd: () => { reader.pinch = 1; },
+                signal,
+            });
+            reader.observer = new ResizeObserver(() => {
+                const v = reader.view;
+                if (v === pdfViewer && v.pdfDocument && ['auto', 'page-width', 'page-fit'].includes(v.currentScaleValue)) {
+                    // PDF.js does not refit on resize; assigning the same preset recomputes it for the new width.
+                    v.currentScaleValue = v.currentScaleValue;
+                }
+            });
+            reader.observer.observe(container);
+            reader.view = pdfViewer;
+            reader.task = lib.getDocument({ url: draft.src, wasmUrl: `${PDFJS}/wasm/` });
+            const doc = await reader.task.promise;
+            if (seq !== reader.seq) return;
+            pdfViewer.setDocument(doc);
+            linkService.setDocument(doc);
+            root.querySelector('[data-reader-count]').textContent = `/ ${doc.numPages}`;
+            page.value = '1';
+        } catch (err) {
+            if (seq !== reader.seq) return;
+            loading.hidden = true;
+            ui.toast(`Failed to open "${draft.title}": ${err.message}`, { tone: 'red', icon: 'circle-alert' });
+        }
+
+        page.addEventListener('focus', () => page.select(), { signal });
+        page.addEventListener('keydown', (e) => { if (e.key === 'Enter') page.blur(); }, { signal });
+        page.addEventListener('change', () => {
+            const v = reader.view;
+            if (!v?.pdfDocument) return;
+            const n = Math.round(Number(page.value));
+            if (n >= 1 && n <= v.pagesCount) v.currentPageNumber = n;
+            page.value = String(v.currentPageNumber);
+        }, { signal });
+    },
+
+    renderFit(root, preset) {
+        const b = root.querySelector('[data-action="reader-fit"]');
+        if (!b) return;
+        const width = preset === 'page-width';
+        b.innerHTML = `<i data-icon="${width ? 'move-vertical' : 'move-horizontal'}" class="size-4"></i>`;
+        b.dataset.tip = width ? 'Fit page' : 'Fit to width';
+        b.setAttribute('aria-label', b.dataset.tip);
+        ui.icons(b);
+    },
+
+    close() {
+        reader.seq++;
+        reader.abort?.abort();
+        reader.abort = null;
+        reader.observer?.disconnect();
+        reader.observer = null;
+        reader.view?.setDocument(null);
+        reader.view = null;
+        reader.task?.destroy();
+        reader.task = null;
+    },
+};
+
+const vp = {
+    captions: true,
+    rates: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
+    root: null,
+    el: null,
+    item: null,
+    idleTimer: 0,
+    tap: null,
+    tapTimer: 0,
+    flash: 0,
+    flashTimer: 0,
+    pointer: 'mouse',
+    seeking: false,
+
+    open(draft) {
+        const btn = (icon, action, tip, { attrs = '', iconCls = 'size-[18px]' } = {}) => `<button type="button" data-action="${action}" data-tip="${tip}" aria-label="${tip}" ${attrs} class="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-text transition-colors hover:bg-surface0/50 disabled:cursor-not-allowed disabled:opacity-40 aria-pressed:text-mauve ${ui.cls.focus}"><i data-icon="${icon}" class="${iconCls}"></i></button>`;
+        const track = 'style="--track: color-mix(in oklab, var(--ctp-text) 22%, transparent)"';
+        const fade = 'transition-opacity duration-200 group-[.idle]/player:pointer-events-none group-[.idle]/player:opacity-0';
+        const entry = openViewer(`<section data-video-player tabindex="0" class="dark group/player fixed inset-0 z-50 overflow-hidden bg-crust text-text outline-none select-none [&.idle]:cursor-none [&:fullscreen]:bg-black">
+            <div class="absolute inset-0 flex items-center justify-center [container-type:size]">
+                <div data-video-frame class="relative aspect-[var(--ar)] w-[min(100cqw,calc(100cqh*var(--ar)))] [--ar:1.7778]"><video playsinline preload="metadata" class="size-full bg-black object-contain"></video></div>
+            </div>
+            <div data-video-captions hidden class="pointer-events-none absolute inset-x-0 bottom-32 flex flex-col items-center gap-1 px-6 text-center transition-[bottom] duration-200 group-[.idle]/player:bottom-6"></div>
+            <div data-video-loading hidden class="pointer-events-none absolute inset-0 grid place-items-center">${ui.spinner('size-8')}</div>
+            <div data-video-flash class="pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full bg-crust/70 px-4 py-2 text-sm font-semibold tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-200"></div>
+            <div data-controls class="absolute inset-x-0 top-0 flex items-center gap-3 bg-linear-to-b from-crust/85 to-transparent px-4 pt-3 pb-12 sm:px-5 ${fade}">
+                <h2 data-video-title class="min-w-0 flex-1 truncate font-display text-[16px] font-medium">${ui.esc(draft.title)}</h2>
+                <a href="/download/${ui.esc(draft.id)}" download class="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-text transition-colors hover:bg-surface0/50 ${ui.cls.focus}" aria-label="Download" data-tip="Download"><i data-icon="download" class="size-[18px]"></i></a>
+                ${ui.iconButton('x', { tip: 'Close', variant: 'secondary', action: 'viewer-close' })}
+            </div>
+            <div data-controls class="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-linear-to-t from-crust/90 via-crust/50 to-transparent px-3 pt-16 pb-4 sm:px-5 ${fade}">
+                <div class="flex items-center gap-3 px-2">
+                    <span data-video="time" class="min-w-10 text-right text-xs tabular-nums text-subtext1">0:00</span>
+                    ${ui.seek({ attrs: `data-video="seek" ${track}` })}
+                    <span data-video="duration" class="min-w-10 text-xs tabular-nums text-subtext1">${ui.clock(draft.duration || 0)}</span>
+                </div>
+                <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+                    <div class="flex min-w-0 items-center gap-1">${btn('volume-2', 'vp-mute', 'Mute')}<span class="flex w-20 items-center max-md:hidden">${ui.seek({ label: 'Volume', attrs: 'data-video="volume" style="--fill: var(--ctp-text); --track: color-mix(in oklab, var(--ctp-text) 22%, transparent)"' })}</span></div>
+                    <div class="flex items-center gap-2">
+                        <button type="button" data-action="vp-toggle" aria-label="Play" class="inline-flex size-12 items-center justify-center rounded-full bg-mauve text-crust transition-colors hover:bg-mauve/85 ${ui.cls.focus}">${playIcons('video', 'size-5')}</button>
+                    </div>
+                    <div class="flex items-center justify-end gap-1">
+                        <button type="button" data-action="vp-speed" data-tip="Playback speed" aria-haspopup="menu" class="inline-flex h-10 min-w-10 items-center justify-center rounded-full px-2 text-sm font-semibold tabular-nums text-text transition-colors hover:bg-surface0/50 ${ui.cls.focus}">1x</button>
+                        ${btn('captions', 'vp-captions', 'Captions', { attrs: `aria-pressed="${vp.captions}"` })}
+                        ${btn('maximize', 'vp-fullscreen', 'Full screen')}
+                    </div>
+                </div>
+            </div>
+        </section>`, () => vp.detach());
+        vp.mount(entry.el, draft);
+    },
+
+    mount(root, item) {
+        vp.root = root;
+        vp.item = item;
+        vp.el = root.querySelector('video');
+        const v = vp.el;
+        const q = (sel) => root.querySelector(sel);
+
+        if (item.poster) v.poster = item.poster;
+        v.src = item.src || '';
+        if (item.captions) {
+            const t = Object.assign(document.createElement('track'), { kind: 'captions', srclang: 'en', label: 'English', src: item.captions });
+            v.appendChild(t);
+            t.track.mode = vp.captions ? 'hidden' : 'disabled';
+            t.track.addEventListener('cuechange', vp.renderCaptions);
+        } else {
+            q('[data-action="vp-captions"]').hidden = true;
+        }
+
+        v.addEventListener('play', () => { vp.renderState(); vp.wake(); });
+        v.addEventListener('pause', () => { vp.renderState(); vp.wake(); });
+        ['timeupdate', 'durationchange', 'loadedmetadata'].forEach((t) => v.addEventListener(t, vp.renderProgress));
+        v.addEventListener('loadedmetadata', () => {
+            if (v.videoWidth && v.videoHeight) q('[data-video-frame]').style.setProperty('--ar', v.videoWidth / v.videoHeight);
+        });
+        v.addEventListener('waiting', () => { q('[data-video-loading]').hidden = false; });
+        ['playing', 'canplay', 'pause', 'emptied', 'error'].forEach((t) => v.addEventListener(t, () => { q('[data-video-loading]').hidden = true; }));
+        v.addEventListener('volumechange', vp.renderVolume);
+        v.addEventListener('ratechange', () => { q('[data-action="vp-speed"]').textContent = `${v.playbackRate}x`; });
+
+        const seek = q('[data-video="seek"]');
+        seek.addEventListener('input', () => {
+            vp.seeking = true;
+            ui.setSeek(seek, Number(seek.value), Number(seek.max));
+            q('[data-video="time"]').textContent = ui.clock(seek.value);
+        });
+        seek.addEventListener('change', () => {
+            vp.seeking = false;
+            v.currentTime = Number(seek.value);
+            vp.wake();
+        });
+        q('[data-video="volume"]').addEventListener('input', (e) => {
+            v.muted = false;
+            v.volume = Number(e.target.value);
+        });
+
+        root.addEventListener('pointerdown', (e) => {
+            vp.pointer = e.pointerType;
+            if (e.target.closest('[data-controls]')) vp.wake();
+        });
+        root.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') vp.wake(); });
+        root.addEventListener('click', (e) => {
+            if (e.target.closest('button, input, a')) return;
+            root.focus({ preventScroll: true });
+            if (vp.pointer === 'mouse') vp.toggle();
+            else vp.tapAt((e.clientX - root.getBoundingClientRect().left) / root.offsetWidth);
+        });
+        root.addEventListener('dblclick', (e) => {
+            if (vp.pointer === 'mouse' && !e.target.closest('button, input, a')) vp.fullscreen();
+        });
+        root.addEventListener('keydown', vp.key);
+        root.addEventListener('fullscreenchange', () => {
+            ui.popover.close();
+            ui.tooltip.hide();
+            const full = document.fullscreenElement === root;
+            const b = q('[data-action="vp-fullscreen"]');
+            b.innerHTML = `<i data-icon="${full ? 'minimize' : 'maximize'}" class="size-[18px]"></i>`;
+            b.dataset.tip = full ? 'Exit full screen' : 'Full screen';
+            ui.icons(b);
+        });
+        vp.renderState();
+        vp.renderProgress();
+        vp.renderVolume();
+        root.focus({ preventScroll: true });
+    },
+
+    detach() {
+        if (document.fullscreenElement && document.fullscreenElement === vp.root) document.exitFullscreen();
+        vp.el?.pause();
+        clearTimeout(vp.idleTimer);
+        clearTimeout(vp.tapTimer);
+        vp.root = null;
+        vp.el = null;
+    },
+
+    toggle() {
+        if (!vp.el) return;
+        if (vp.el.paused) vp.el.play().catch(() => {});
+        else vp.el.pause();
+    },
+
+    skip(delta) {
+        const v = vp.el;
+        if (!v) return;
+        v.currentTime = Math.max(0, Math.min(v.currentTime + delta, Number.isFinite(v.duration) ? v.duration : v.currentTime + delta));
+        const flash = vp.root.querySelector('[data-video-flash]');
+        const showing = !flash.classList.contains('opacity-0');
+        vp.flash = showing && Math.sign(vp.flash) === Math.sign(delta) ? vp.flash + delta : delta;
+        flash.textContent = `${vp.flash > 0 ? '+' : '-'}${Math.abs(vp.flash)}s`;
+        flash.classList.toggle('left-[12%]', delta < 0);
+        flash.classList.toggle('right-[12%]', delta > 0);
+        flash.classList.remove('opacity-0');
+        clearTimeout(vp.flashTimer);
+        vp.flashTimer = setTimeout(() => flash.classList.add('opacity-0'), 700);
+    },
+
+    fullscreen() {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else if (vp.root.requestFullscreen) vp.root.requestFullscreen().catch(() => ui.toast('Full screen was refused by the browser', { tone: 'red', icon: 'circle-alert' }));
+        else vp.el.webkitEnterFullscreen?.();
+    },
+
+    toggleCaptions() {
+        const track = vp.el?.textTracks[0];
+        if (!track) return;
+        vp.captions = !vp.captions;
+        track.mode = vp.captions ? 'hidden' : 'disabled';
+        vp.root.querySelector('[data-action="vp-captions"]').setAttribute('aria-pressed', String(vp.captions));
+        vp.renderCaptions();
+    },
+
+    wake() {
+        if (!vp.root) return;
+        vp.root.classList.remove('idle');
+        clearTimeout(vp.idleTimer);
+        vp.idleTimer = setTimeout(() => {
+            const hovered = matchMedia('(hover: hover)').matches && vp.root?.querySelector('[data-controls]:hover');
+            if (!vp.root || vp.el.paused || vp.seeking || ui.popover.current || hovered) return;
+            vp.root.classList.add('idle');
+            ui.cursor.show(false);
+        }, 3000);
+    },
+
+    tapAt(at) {
+        const side = at < 0.3 ? -1 : at > 0.7 ? 1 : 0;
+        const now = performance.now();
+        const last = vp.tap;
+        vp.tap = { side, at: now };
+        clearTimeout(vp.tapTimer);
+        if (side && last && last.side === side && now - last.at < 300) {
+            vp.skip(side * 10);
+            return;
+        }
+        const flip = () => {
+            if (vp.root.classList.contains('idle')) vp.wake();
+            else vp.root.classList.add('idle');
+        };
+        if (side) vp.tapTimer = setTimeout(flip, 300);
+        else flip();
+    },
+
+    key(e) {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input:not([type="range"])')) return;
+        const actions = {
+            ' ': vp.toggle,
+            k: vp.toggle,
+            ArrowLeft: () => vp.skip(e.shiftKey ? -30 : -10),
+            ArrowRight: () => vp.skip(e.shiftKey ? 30 : 10),
+            f: vp.fullscreen,
+            c: vp.toggleCaptions,
+            m: () => { vp.el.muted = !vp.el.muted; },
+        };
+        const action = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+        if (!action) return;
+        e.preventDefault();
+        action();
+        vp.wake();
+    },
+
+    renderState() {
+        if (!vp.el) return;
+        const playing = !vp.el.paused;
+        showWhen('video', playing);
+        vp.root.querySelector('[data-action="vp-toggle"]').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    },
+
+    renderProgress() {
+        if (!vp.el || vp.seeking) return;
+        const v = vp.el;
+        const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (vp.item?.duration || 0);
+        const c = Math.min(v.currentTime || 0, d);
+        ui.setSeek(vp.root.querySelector('[data-video="seek"]'), c, d);
+        vp.root.querySelector('[data-video="time"]').textContent = ui.clock(c);
+        vp.root.querySelector('[data-video="duration"]').textContent = ui.clock(d);
+    },
+
+    renderVolume() {
+        if (!vp.el) return;
+        const v = vp.el;
+        ui.setSeek(vp.root.querySelector('[data-video="volume"]'), v.muted ? 0 : v.volume, 1);
+        const b = vp.root.querySelector('[data-action="vp-mute"]');
+        b.innerHTML = `<i data-icon="${v.muted || v.volume === 0 ? 'volume-x' : 'volume-2'}" class="size-[18px]"></i>`;
+        b.dataset.tip = v.muted ? 'Unmute' : 'Mute';
+        ui.icons(b);
+    },
+
+    renderCaptions() {
+        if (!vp.root) return;
+        const box = vp.root.querySelector('[data-video-captions]');
+        const track = vp.el.textTracks[0];
+        const cues = vp.captions && track ? [...(track.activeCues || [])] : [];
+        box.replaceChildren(...cues.flatMap((cue) => cue.text.split('\n')).map((line) => {
+            const s = document.createElement('span');
+            s.className = 'rounded-lg bg-crust/80 px-2.5 py-0.5 text-sm font-medium text-text sm:text-[16px] lg:text-lg';
+            s.textContent = line;
+            return s;
+        }));
+        box.hidden = cues.length === 0;
+    },
+};
+
+const openImageGallery = (images, startIdx) => {
+    let idx = startIdx;
+    const renderImg = () => {
+        const cur = images[idx];
+        const tools = `${ui.iconButton('link-2', { tip: 'Copy direct URL', size: 'sm', variant: 'inset', attrs: `data-action="copy-url" data-url="${ui.esc(`${location.origin}/download/${cur.id}`)}"` })}<a href="/download/${ui.esc(cur.id)}" download aria-label="Download" data-tip="Download" class="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-overlay1 transition-colors hover:bg-surface1 hover:text-text ${ui.cls.focus}"><i data-icon="download" class="size-4"></i></a>`;
+        const nav = images.length > 1 ? `
+            <span class="absolute top-1/2 left-3 z-10 -translate-y-1/2">${ui.iconButton('chevron-left', { tip: 'Previous image', variant: 'secondary', attrs: 'data-img-nav="-1"', disabled: idx === 0 })}</span>
+            <span class="absolute top-1/2 right-3 z-10 -translate-y-1/2">${ui.iconButton('chevron-right', { tip: 'Next image', variant: 'secondary', attrs: 'data-img-nav="1"', disabled: idx === images.length - 1 })}</span>` : '';
+        return `<img src="${ui.esc(cur.src)}" alt="${ui.esc(cur.title)}" class="max-h-full max-w-full object-contain p-4 pt-16">${viewerBar(cur.title, tools, 'viewer-close')}${nav}`;
+    };
+    const onKey = (e) => {
+        if (e.key === 'ArrowLeft' && idx > 0) { idx--; update(); }
+        else if (e.key === 'ArrowRight' && idx < images.length - 1) { idx++; update(); }
+    };
+    const entry = openViewer(`<section class="fixed inset-0 z-50 flex items-center justify-center bg-crust">${renderImg()}</section>`, () => document.removeEventListener('keydown', onKey));
+    const update = () => {
+        entry.el.innerHTML = renderImg();
+        ui.icons(entry.el);
+        ui.cursor.resolveAt();
+    };
+    entry.el.addEventListener('click', (e) => {
+        const nav = e.target.closest('[data-img-nav]');
+        if (!nav) return;
+        idx = Math.max(0, Math.min(images.length - 1, idx + Number(nav.dataset.imgNav)));
+        update();
+    });
+    document.addEventListener('keydown', onKey);
+};
+
+const state = {
+    drafts: [],
+    draftsStatus: 'loading',
+    draftsError: '',
+    draftFilter: 'all',
+    draftSort: localStorage.getItem(SORT_KEY) || 'newest',
+    draftQuery: '',
+    showExpired: false,
+    selecting: false,
+    selected: new Set(),
+    composerColor: 'neutral',
+    composerExpiry: null,
+    composerISO: null,
+
+    tasks: [],
+    tasksOpen: false,
+
+    links: [],
+    linksStatus: 'loading',
+    linksError: '',
+    resPath: '',
+    resQuery: '',
+    resHealth: 'all',
+
+    settings: { defaultExpiry: 'never' },
+};
+
+const pickExpiryDate = (iso) => new Promise((resolve) => {
+    const at = iso ? new Date(iso) : new Date(Date.now() + 86400e3);
+    let answered = false;
+    const m = ui.modal.open({
+        title: 'Expire on',
+        icon: 'calendar',
+        size: 'sm',
+        body: `<div class="grid grid-cols-[1fr_9rem] gap-2 pt-1">
+            ${ui.datePicker({ name: 'pick-date', value: ui.ymd(at), placeholder: 'Date' })}
+            ${ui.timePicker({ name: 'pick-time', value: iso ? at.toTimeString().slice(0, 5) : '09:00', hour12: true, placeholder: 'Time' })}
+        </div>`,
+        footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Set date', { variant: 'primary', attrs: 'data-pick' })}`,
+        onClose: () => { if (!answered) resolve(null); },
+    });
+    m.el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-close]')) return m.close();
+        if (!e.target.closest('[data-pick]')) return;
+        const date = m.el.querySelector('[data-name="pick-date"]').dataset.value;
+        const time = m.el.querySelector('[data-name="pick-time"]').dataset.value;
+        answered = true;
+        m.close();
+        resolve(computeExpiryISO('custom', date, time));
+    });
+});
+
+const shortDate = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+const pageHead = (title, bar = '') => `<h1 class="mb-3 font-display text-2xl text-text ${pages[app.current].nav ? 'sm:hidden' : ''}">${title}</h1>${bar ? `<div data-bar class="mb-4 flex flex-wrap items-center gap-2.5">${bar}</div>` : ''}`;
+
+const expiryControlHtml = (prefix, { preset = 'never', customDate = '', customTime = '' } = {}) => {
+    const defDate = customDate || ui.ymd(new Date(Date.now() + 86400e3));
+    const defTime = customTime || '09:00';
+    const pills = `<span role="radiogroup" data-ui="radiogroup" data-name="${prefix}-expiry" data-value="${ui.esc(preset)}" class="flex flex-wrap gap-1.5">
+        ${EXPIRY_PRESETS.map((o) => {
+            const on = o.value === preset;
+            return `<button type="button" role="radio" data-ui="radio" data-value="${ui.esc(o.value)}" aria-checked="${on}" tabindex="${on ? 0 : -1}" class="inline-flex h-8 items-center justify-center rounded-full bg-surface0 px-3 text-xs font-medium text-subtext0 transition-colors hover:bg-surface1 hover:text-text aria-checked:bg-mauve/15 aria-checked:text-mauve ${ui.cls.focus}">${ui.esc(o.label)}</button>`;
+        }).join('')}
+    </span>`;
+    return `<div data-expiry-group="${prefix}" class="flex flex-col gap-2">
+        ${pills}
+        <div data-custom-expiry ${preset === 'custom' ? '' : 'hidden'} class="grid grid-cols-[1fr_9rem] gap-2">
+            ${ui.datePicker({ name: `${prefix}-date`, value: defDate, placeholder: 'Expiry date' })}
+            ${ui.timePicker({ name: `${prefix}-time`, value: defTime, hour12: true, placeholder: 'Time' })}
+        </div>
+        <p data-expiry-hint class="px-1 text-xs text-overlay1">${ui.esc(describeExpiry(preset, defDate, defTime))}</p>
+    </div>`;
+};
+
+const bindExpiryControl = (root, prefix) => {
+    const box = root.querySelector(`[data-expiry-group="${prefix}"]`);
+    const read = () => {
+        const preset = box.querySelector(`[data-name="${prefix}-expiry"]`).dataset.value;
+        const date = box.querySelector(`[data-name="${prefix}-date"]`).dataset.value;
+        const time = box.querySelector(`[data-name="${prefix}-time"]`).dataset.value;
+        return { preset, date, time, iso: computeExpiryISO(preset, date, time) };
+    };
+    const sync = () => {
+        const { preset, date, time } = read();
+        box.querySelector('[data-custom-expiry]').hidden = preset !== 'custom';
+        box.querySelector('[data-expiry-hint]').textContent = describeExpiry(preset, date, time);
+    };
+    box.addEventListener('ui-change', sync);
+    sync();
+    return read;
+};
+
+const fileMetaIcon = (d) => {
+    const map = {
+        image: ['image', 'blue'],
+        video: ['film', 'mauve'],
+        pdf: ['file-text', 'red'],
+        archive: ['file-archive', 'peach'],
+        code: ['file-code', 'green'],
+        csv: ['sheet', 'teal'],
+    };
+    return map[d.mediaKind] || ['file', 'neutral'];
+};
+
+const openDraftPreview = (draft) => {
+    if (draft.kind === 'file') {
+        if (draft.mediaKind === 'image') {
+            const imgs = state.drafts.filter((d) => d.kind === 'file' && d.mediaKind === 'image' && (state.showExpired || !isExpired(d)));
+            return openImageGallery(imgs, Math.max(0, imgs.findIndex((i) => i.id === draft.id)));
+        }
+        if (draft.mediaKind === 'video') return vp.open(draft);
+        if (draft.mediaKind === 'pdf') return reader.openModal(draft);
+        if (draft.mediaKind === 'code' || draft.mediaKind === 'csv') {
+            const exp = fmtExpiry(draft.expiresAt);
+            const m = ui.modal.open({
+                title: draft.title,
+                subtitle: `${fmtSize(draft.size)} · ${fmtAge(draft.createdAt)}`,
+                icon: fileMetaIcon(draft)[0],
+                tone: fileMetaIcon(draft)[1],
+                size: 'lg',
+                body: `${exp ? `<div class="mb-3 flex justify-end">${ui.chip(exp.label, { icon: 'clock', tone: exp.tone, tip: exp.tip })}</div>` : ''}
+                    <div class="group relative"><pre data-scroll data-scroll-cue class="${ui.cls.well} overflow-auto p-4 font-mono text-xs leading-relaxed text-text">${ui.esc(draft.content || '')}</pre><span class="absolute top-2 right-2 ${ui.cls.reveal}">${ui.iconButton('copy', { tip: 'Copy', size: 'sm', variant: 'secondary', attrs: `data-action="copy-text" data-id="${ui.esc(draft.id)}"` })}</span></div>`,
+                footer: `${ui.button('Copy link', { icon: 'link-2', variant: 'ghost', action: 'copy-url', attrs: `data-url="${ui.esc(`${location.origin}/download/${draft.id}`)}"` })}<a href="/download/${ui.esc(draft.id)}" download class="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-mauve px-4 text-sm font-medium text-crust transition-colors hover:bg-mauve/85 in-[.light]:bg-mauve/75 ${ui.cls.focus}"><i data-icon="download" class="size-4"></i><span>Download</span></a>`,
+            });
+            ui.icons(m.el);
+            return;
+        }
+        window.location.href = `/download/${encodeURIComponent(draft.id)}`;
+        return;
+    }
+
+    const exp = fmtExpiry(draft.expiresAt);
+    let viewMode = 'rendered';
+    const m = ui.modal.open({
+        title: draft.title,
+        subtitle: `${fmtSize(draft.size)} · ${fmtAge(draft.createdAt)}`,
+        icon: 'file-text',
+        tone: draft.color && draft.color !== 'neutral' ? draft.color : 'mauve',
+        size: 'lg',
+        body: `<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            ${ui.segmented({ name: 'snippet-view-mode', value: 'rendered', options: [{ value: 'rendered', label: 'Rendered', icon: 'eye' }, { value: 'source', label: 'Source', icon: 'code' }] })}
+            ${exp ? ui.chip(exp.label, { icon: 'clock', tone: exp.tone, tip: exp.tip }) : ''}
+        </div>
+        <article data-snippet-rendered class="markdown-body rounded-2xl bg-base p-5"></article>
+        <pre data-snippet-source data-scroll data-scroll-cue hidden class="${ui.cls.well} overflow-auto p-5 font-mono text-xs leading-relaxed text-text">${ui.esc(draft.content)}</pre>`,
+        footer: `${ui.button('Delete', { icon: 'trash-2', variant: 'danger', attrs: 'data-modal-delete' })}${ui.button('Copy', { icon: 'copy', variant: 'secondary', attrs: 'data-modal-copy' })}${ui.button('Edit', { icon: 'pencil', variant: 'primary', attrs: 'data-modal-edit' })}`,
+    });
+
+    const renderedEl = m.el.querySelector('[data-snippet-rendered]');
+    const sourceEl = m.el.querySelector('[data-snippet-source]');
+    md.render(renderedEl, draft.content, { draftId: draft.id, mermaidOn: true });
+
+    m.el.addEventListener('ui-change', (e) => {
+        if (e.detail.name !== 'snippet-view-mode') return;
+        viewMode = e.detail.value;
+        renderedEl.hidden = viewMode !== 'rendered';
+        sourceEl.hidden = viewMode !== 'source';
+    });
+    m.el.addEventListener('click', async (e) => {
+        if (e.target.closest('[data-modal-copy]')) {
+            await ui.copy(draft.content);
+            ui.toast('Snippet copied', { tone: 'green', icon: 'circle-check' });
+        } else if (e.target.closest('[data-modal-edit]')) {
+            m.close();
+            openSnippetModal(draft);
+        } else if (e.target.closest('[data-modal-delete]')) {
+            m.close();
+            await deleteDraft(draft);
+        }
+    });
+};
+
+const openSnippetModal = (draft) => {
+    const presetInit = draft.expiresAt ? 'custom' : (state.settings.defaultExpiry || 'never');
+    const customDate = draft.expiresAt ? ui.ymd(new Date(draft.expiresAt)) : '';
+    const customTime = draft.expiresAt ? new Date(draft.expiresAt).toTimeString().slice(0, 5) : '';
+
+    const m = ui.modal.open({
+        title: 'Edit snippet',
+        icon: 'pencil',
+        tone: draft.color && draft.color !== 'neutral' ? draft.color : 'mauve',
+        size: 'md',
+        body: `<form id="snippet-form" novalidate class="flex flex-col gap-4 pt-1">
+            ${ui.field('Title', ui.input({ name: 'draft-title', value: draft.title || '', placeholder: 'Optional (defaults to timestamp)', attrs: 'autofocus' }))}
+            ${ui.field('Card color', ui.swatches({ name: 'draft-color', value: draft.color || 'neutral', colors: DRAFT_COLORS }), { group: true })}
+            ${ui.field('Content', ui.textarea({ name: 'draft-content', value: draft.content || '', rows: 7, mono: true, placeholder: 'Write Markdown, code, or - [ ] checklists...' }))}
+            ${ui.field('Expiration', expiryControlHtml('draft', { preset: presetInit, customDate, customTime }), { group: true })}
+        </form>`,
+        footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Save changes', { icon: 'check', variant: 'primary', type: 'submit', attrs: 'form="snippet-form"' })}`,
+    });
+
+    const readExpiry = bindExpiryControl(m.el, 'draft');
+    const form = m.el.querySelector('#snippet-form');
+    m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
+    form.addEventListener('input', (e) => {
+        if (e.target.getAttribute('aria-invalid') === 'true') ui.invalid(e.target);
+    });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const contentEl = form.querySelector('[data-name="draft-content"]');
+        const content = contentEl.value.trim();
+        if (!content) return ui.invalid(contentEl, 'Write some content for this snippet');
+        const title = form.querySelector('[data-name="draft-title"]').value.trim();
+        const color = form.querySelector('[data-name="draft-color"]').dataset.value;
+        try {
+            await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: title || draft.title, content, color, expiresAt: readExpiry().iso }),
+            });
+            m.close();
+            ui.toast('Snippet updated', { tone: 'green', icon: 'circle-check' });
+            await pages.dashboard.load();
+        } catch (err) {
+            ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
+        }
+    });
+};
+
+const openRenameModal = (draft) => {
+    const m = ui.modal.open({
+        title: 'Rename item',
+        icon: 'pencil',
+        size: 'sm',
+        body: `<form id="rename-form" novalidate class="flex flex-col gap-3 pt-1">
+            ${ui.field('New name', ui.input({ name: 'rename-val', value: draft.title, attrs: 'autofocus' }))}
+        </form>`,
+        footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Rename', { variant: 'primary', type: 'submit', attrs: 'form="rename-form"' })}`,
+    });
+    const input = m.el.querySelector('[data-name="rename-val"]');
+    requestAnimationFrame(() => input.select());
+    m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
+    m.el.querySelector('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const title = input.value.trim();
+        if (!title) return ui.invalid(input, 'Enter a name');
+        await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title }),
+        });
+        m.close();
+        ui.toast('Renamed', { tone: 'green', icon: 'circle-check' });
+        await pages.dashboard.load();
+    });
+};
+
+const openExpiryModal = (draft) => {
+    const presetInit = draft.expiresAt ? 'custom' : 'never';
+    const customDate = draft.expiresAt ? ui.ymd(new Date(draft.expiresAt)) : '';
+    const customTime = draft.expiresAt ? new Date(draft.expiresAt).toTimeString().slice(0, 5) : '';
+    const m = ui.modal.open({
+        title: 'Set expiration',
+        subtitle: ui.esc(draft.title),
+        icon: 'clock',
+        size: 'md',
+        body: `<form id="expiry-form" class="pt-1">${ui.field('Auto-delete after', expiryControlHtml('edit-exp', { preset: presetInit, customDate, customTime }), { group: true })}</form>`,
+        footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Update expiry', { variant: 'primary', type: 'submit', attrs: 'form="expiry-form"' })}`,
+    });
+    const read = bindExpiryControl(m.el, 'edit-exp');
+    m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
+    m.el.querySelector('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ expiresAt: read().iso }),
+        });
+        m.close();
+        ui.toast('Expiration updated', { tone: 'green', icon: 'circle-check' });
+        await pages.dashboard.load();
+    });
+};
+
+const deleteDraft = async (draft) => {
+    const ok = await ui.confirm({
+        title: 'Delete item?',
+        message: `<span class="font-mono text-text">${ui.esc(draft.title)}</span> will be permanently removed.`,
+        confirmLabel: 'Delete',
+        danger: true,
+        icon: 'trash-2',
+    });
+    if (!ok) return;
+    await api(`/api/drafts/${encodeURIComponent(draft.id)}`, { method: 'DELETE' });
+    state.selected.delete(draft.id);
+    ui.toast('Deleted', { tone: 'red', icon: 'trash-2' });
+    await pages.dashboard.load();
+};
+
+const allResourcePaths = () => [...new Set(state.links.flatMap((l) => (l.path || []).map((_, i) => l.path.slice(0, i + 1).join('/'))))].sort((a, b) => a.localeCompare(b));
+
+const openResourceModal = (link = null) => {
+    const editing = Boolean(link);
+    const existingPaths = allResourcePaths();
+    const initialPath = editing ? (link.path?.join('/') || '') : '';
+    let ac = null;
+    const closeAc = () => {
+        if (!ac) return;
+        ac.abort.abort();
+        ac.ro.disconnect();
+        ac.el.remove();
+        ac = null;
+    };
+
+    const m = ui.modal.open({
+        title: editing ? 'Edit resource' : 'Add resource',
+        icon: editing ? 'pencil' : 'plus',
+        size: 'md',
+        body: `<form id="res-form" novalidate class="grid gap-4 pt-1 sm:grid-cols-2">
+            <div class="sm:col-span-2">${ui.field('URL', ui.input({ name: 'res-url', type: 'url', icon: 'globe', value: link?.url || '', placeholder: 'https://example.com', attrs: 'autofocus' }))}</div>
+            ${ui.field('Name', ui.input({ name: 'res-name', value: link?.name || '', placeholder: 'Optional - defaults to URL' }))}
+            ${ui.field('Path', ui.input({ name: 'res-path', icon: 'folder', value: initialPath, placeholder: 'e.g. Dev/Go', attrs: 'role="combobox" aria-autocomplete="list" aria-expanded="false"' }))}
+            <div class="sm:col-span-2">${ui.field('Description', ui.textarea({ name: 'res-desc', value: link?.description || '', rows: 3, placeholder: 'Short notes about this resource' }))}</div>
+        </form>`,
+        footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button(editing ? 'Save resource' : 'Add resource', { icon: editing ? 'check' : 'plus', variant: 'primary', type: 'submit', attrs: 'form="res-form"' })}`,
+        onClose: closeAc,
+    });
+
+    const form = m.el.querySelector('#res-form');
+    const pathInput = form.querySelector('[data-name="res-path"]');
+
+    const pathMatches = (query) => {
+        const q = query.trim();
+        if (!q) return existingPaths.slice(0, 8);
+        return existingPaths
+            .map((p) => ({ p, s: ui.fuzzy(q, p) }))
+            .filter((x) => x.s >= 0)
+            .sort((a, b) => b.s - a.s || a.p.localeCompare(b.p))
+            .slice(0, 8)
+            .map((x) => x.p);
+    };
+
+    const showAc = (force = false) => {
+        const items = pathMatches(pathInput.value);
+        if (!items.length || (!force && items.length === 1 && items[0].toLowerCase() === pathInput.value.trim().toLowerCase())) {
+            pathInput.setAttribute('aria-expanded', 'false');
+            closeAc();
+            return;
+        }
+        if (!ac) {
+            const el = document.createElement('ul');
+            el.setAttribute('role', 'listbox');
+            el.dataset.pathAc = '';
+            el.className = 'fixed z-[75] max-h-56 overflow-y-auto rounded-2xl bg-mantle p-1.5 ring-1 ring-surface1 [animation:pop-in_.12s_ease-out]';
+            ui.layer().appendChild(el);
+            const place = () => {
+                const r = pathInput.getBoundingClientRect();
+                el.style.width = `${Math.min(r.width, innerWidth - 16)}px`;
+                el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8))}px`;
+                const below = r.bottom + 6;
+                el.style.top = below + el.offsetHeight > innerHeight - 8 && r.top - el.offsetHeight - 6 > 8 ? `${r.top - el.offsetHeight - 6}px` : `${below}px`;
+            };
+            const abort = new AbortController();
+            const ro = new ResizeObserver(place);
+            ro.observe(el);
+            document.addEventListener('pointerdown', (e) => {
+                if (!el.contains(e.target) && !pathInput.contains(e.target)) {
+                    pathInput.setAttribute('aria-expanded', 'false');
+                    closeAc();
+                }
+            }, { signal: abort.signal });
+            window.addEventListener('resize', place, { signal: abort.signal });
+            el.addEventListener('pointerdown', (e) => {
+                const li = e.target.closest('[data-ac-value]');
+                if (!li) return;
+                e.preventDefault();
+                pathInput.value = li.dataset.acValue;
+                pathInput.setAttribute('aria-expanded', 'false');
+                closeAc();
+                pathInput.focus();
+            });
+            el.addEventListener('mousemove', (e) => {
+                const li = e.target.closest('[data-ac-idx]');
+                if (!li || !ac) return;
+                const next = Number(li.dataset.acIdx);
+                if (next !== ac.active) {
+                    ac.active = next;
+                    drawAc();
+                }
+            });
+            ac = { el, abort, ro, place, items, active: 0 };
+        } else {
+            ac.items = items;
+            ac.active = Math.min(ac.active, items.length - 1);
+        }
+        pathInput.setAttribute('aria-expanded', 'true');
+        drawAc();
+    };
+
+    const drawAc = () => {
+        if (!ac) return;
+        ac.el.innerHTML = ac.items.map((p, i) => `<li role="option" aria-selected="${i === ac.active}" data-ac-idx="${i}" data-ac-value="${ui.esc(p)}" class="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 font-mono text-xs transition-colors ${i === ac.active ? 'bg-surface0 text-text' : 'text-subtext0'}"><i data-icon="folder" class="size-3.5 shrink-0 ${i === ac.active ? 'text-mauve' : 'text-overlay1'}"></i><span class="truncate">${ui.esc(p)}</span></li>`).join('');
+        ui.icons(ac.el);
+        ac.place();
+    };
+
+    pathInput.addEventListener('input', () => showAc(false));
+    pathInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (!ac) return showAc(true);
+            ac.active = Math.min(ac.items.length - 1, ac.active + 1);
+            drawAc();
+        } else if (e.key === 'ArrowUp' && ac) {
+            e.preventDefault();
+            ac.active = Math.max(0, ac.active - 1);
+            drawAc();
+        } else if (e.key === 'Enter' && ac && ac.items[ac.active]) {
+            e.preventDefault();
+            pathInput.value = ac.items[ac.active];
+            pathInput.setAttribute('aria-expanded', 'false');
+            closeAc();
+        } else if (e.key === 'Escape' && ac) {
+            e.preventDefault();
+            e.stopPropagation();
+            pathInput.setAttribute('aria-expanded', 'false');
+            closeAc();
+        }
+    });
+    pathInput.addEventListener('blur', () => {
+        pathInput.setAttribute('aria-expanded', 'false');
+        closeAc();
+    });
+
+    m.el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-close]')) m.close();
+    });
+    form.addEventListener('input', (e) => { if (e.target.getAttribute('aria-invalid') === 'true') ui.invalid(e.target); });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const urlEl = form.querySelector('[data-name="res-url"]');
+        const rawUrl = urlEl.value.trim();
+        if (!/^https?:\/\/.+/i.test(rawUrl)) return ui.invalid(urlEl, 'Enter a valid http:// or https:// URL');
+        const name = form.querySelector('[data-name="res-name"]').value.trim() || rawUrl;
+        const path = pathInput.value.split('/').map((s) => s.trim()).filter(Boolean);
+        const description = form.querySelector('[data-name="res-desc"]').value.trim();
+        const payload = { url: rawUrl, name, description, path: path.length ? path : ['Uncategorized'] };
+        try {
+            await api(editing ? `/api/links/${encodeURIComponent(link.id)}` : '/api/links', {
+                method: editing ? 'PUT' : 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            m.close();
+            ui.toast(editing ? 'Resource updated' : 'Resource added', { tone: 'green', icon: 'circle-check' });
+            await pages.resources.load();
+        } catch (err) {
+            ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
+        }
+    });
+};
+
+const cardWeight = (d) => {
+    if (d.kind === 'snippet') {
+        const lines = String(d.content || '').split('\n').length;
+        return 1.8 + Math.min(2.4, lines * 0.24);
+    }
+    if (d.mediaKind === 'image' || d.mediaKind === 'video') return 2.8;
+    if (d.mediaKind === 'code' || d.mediaKind === 'csv') return 2.0;
+    return 1.0;
+};
+
+const columnCountFor = (width) => {
+    if (width >= 1800) return 4;
+    if (width >= 920) return 3;
+    if (width >= 580) return 2;
+    return 1;
+};
+
+const pages = {
+    dashboard: {
+        nav: ['Dashboard', 'layout-dashboard'],
+        away: null,
+        root: null,
+        ro: null,
+        cols: 0,
+        renderSeq: 0,
+
+        render() {
+            const bar = `<div data-bar class="mb-4 flex shrink-0 flex-wrap items-center gap-2.5">
+                <span class="min-w-44 max-w-md flex-1 max-sm:basis-full">${ui.search({ name: 'drafts-q', placeholder: 'Search snippets and files', value: state.draftQuery, shortcut: ['/'] })}</span>
+                ${ui.segmented({
+                    name: 'drafts-filter',
+                    value: state.draftFilter,
+                    ground: true,
+                    options: [
+                        { value: 'all', label: 'All' },
+                        { value: 'snippet', label: 'Snippets', icon: 'file-text', compact: true },
+                        { value: 'file', label: 'Files', icon: 'paperclip', compact: true },
+                    ],
+                })}
+                <span class="ml-auto flex items-center gap-1.5">
+                    ${ui.select({
+                        name: 'drafts-sort',
+                        value: state.draftSort,
+                        pill: true,
+                        collapse: true,
+                        icon: 'arrow-down-up',
+                        options: [
+                            { value: 'newest', label: 'Newest first' },
+                            { value: 'oldest', label: 'Oldest first' },
+                            { value: 'name', label: 'Name A-Z' },
+                            { value: 'size', label: 'Largest first' },
+                            { value: 'expiry', label: 'Expiring soon' },
+                        ],
+                    })}
+                    ${ui.iconButton('square-check', { tip: 'Select', pressed: state.selecting, action: 'drafts-select-mode' })}
+                    <span class="lg:hidden"><button type="button" data-action="tasks-toggle" aria-label="Tasks" data-tip="Tasks" class="relative inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-surface0 text-text transition-colors hover:bg-surface1 ${ui.cls.focus}"><i data-icon="list-todo" class="size-4"></i><span data-tasks-badge hidden class="absolute -top-1 -right-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mauve px-1 font-mono text-[10px] font-semibold text-crust tabular-nums"></span></button></span>
+                </span>
+            </div>`;
+            const expiry = state.composerExpiry ?? state.settings.defaultExpiry;
+            const colorTint = state.composerColor !== 'neutral' ? `bg-${state.composerColor}/10` : '';
+            const captureDeck = `<div data-capture-deck class="flex flex-col gap-4">
+                <form data-composer data-drop data-name="composer-drop" data-multiple data-cursor="text" novalidate class="cursor-text overflow-hidden rounded-3xl bg-mantle ring-2 ring-inset ring-transparent transition-[box-shadow,background-color] focus-within:ring-mauve/40 data-[over=true]:bg-mauve/10 data-[over=true]:ring-mauve/40">
+                    <div data-composer-tint class="flex flex-col p-3.5 transition-colors ${colorTint}">
+                        <input type="text" name="composer-title" data-composer-title placeholder="Title (optional)" spellcheck="false" autocomplete="off" class="w-full bg-transparent px-1.5 py-0.5 font-display text-[15px] font-medium text-text placeholder:text-overlay0 outline-none pointer-coarse:text-[16px]">
+                        <textarea name="composer" data-composer-text data-scroll rows="2" spellcheck="false" placeholder="Write Markdown, paste text or files, or - [ ] checklist..." class="mt-1 max-h-56 min-h-[3.5rem] w-full resize-none bg-transparent px-1.5 py-0.5 text-sm leading-relaxed text-text placeholder:text-overlay0 outline-none pointer-coarse:text-[16px]"></textarea>
+                        <footer class="mt-2.5 flex items-center gap-1.5">
+                            <span class="inline-flex 2xl:hidden">${ui.button('Upload', { icon: 'upload', variant: 'ghost', size: 'sm', collapse: true, attrs: 'data-ui="file"' })}<input type="file" hidden multiple name="composer-files" data-file="composer-files"></span>
+                            <button type="button" data-action="composer-color" data-tip="Card color" aria-label="Card color" class="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-overlay1 transition-colors hover:bg-surface0 hover:text-text ${ui.cls.focus}"><span data-composer-dot class="size-3.5 rounded-full ${state.composerColor === 'neutral' ? 'bg-surface2 ring-1 ring-overlay0' : `bg-${state.composerColor}`}"></span></button>
+                            ${ui.select({ name: 'composer-expiry', value: expiry, pill: true, size: 'sm', options: EXPIRY_OPTIONS })}
+                            <span class="ml-auto">${ui.button('Save', { icon: 'plus', variant: 'primary', size: 'sm', type: 'submit' })}</span>
+                        </footer>
+                    </div>
+                </form>
+                <div data-drop data-name="composer-drop" data-multiple class="hidden 2xl:flex flex-col items-center justify-center gap-2 rounded-3xl bg-mantle p-5 text-center ring-2 ring-transparent transition-colors ring-inset data-[over=true]:bg-mauve/10 data-[over=true]:ring-mauve/40">
+                    <span class="pointer-events-none flex size-10 items-center justify-center rounded-full bg-surface0 text-mauve"><i data-icon="upload" class="size-4"></i></span>
+                    <span class="pointer-events-none"><span class="block text-sm font-medium text-text">Drop or paste files</span><span class="mt-0.5 block text-xs text-overlay1">Images, PDFs, videos, archives</span></span>
+                    ${ui.fileButton({ name: 'composer-drop-files', label: 'Browse', icon: 'folder-open', size: 'sm', multiple: true })}
+                </div>
+            </div>`;
+
+            return `<div class="flex h-full min-h-0 flex-col">
+                ${pageHead('Dashboard')}
+                <div class="flex min-h-0 flex-1 gap-4">
+                    <aside data-capture-slot="side" class="hidden min-h-0 flex-col gap-4 2xl:flex 2xl:w-96 2xl:shrink-0"></aside>
+                    <div data-dash-main class="flex min-h-0 min-w-0 flex-1 flex-col">
+                        ${bar}
+                        <div data-scroll="lane" data-dash-feed class="-mr-3.5 min-h-0 flex-1 overflow-y-auto pt-0.5 pb-4 lg:mr-0">
+                            <div data-capture-slot="top" class="mb-4 2xl:hidden">${captureDeck}</div>
+                            <div data-bulk-bar hidden class="mb-4 flex flex-wrap items-center gap-2 rounded-3xl bg-mantle p-2 pl-4"></div>
+                            <div data-drafts-body></div>
+                        </div>
+                    </div>
+                    <div data-tasks-backdrop class="fixed inset-0 z-30 hidden bg-crust/70 lg:hidden"></div>
+                    <aside data-tasks-panel class="flex min-h-0 flex-col rounded-3xl bg-mantle lg:w-80 xl:w-[21rem] lg:shrink-0 max-lg:fixed max-lg:inset-y-3 max-lg:right-3 max-lg:z-40 max-lg:w-[min(21rem,calc(100vw-2rem))] max-lg:translate-x-[120%] max-lg:transition-transform">
+                        <header class="flex min-h-8 shrink-0 items-center gap-2 px-4 pt-4 pb-2.5">
+                            <i data-icon="list-todo" class="size-4 shrink-0 text-mauve"></i>
+                            <h2 class="font-display text-[16px] font-medium leading-none text-text">Tasks</h2>
+                            <span data-tasks-count class="inline-flex items-center"></span>
+                            <span data-tasks-clear class="ml-auto inline-flex items-center"></span>
+                            <span class="inline-flex items-center lg:hidden">${ui.iconButton('x', { tip: 'Close tasks', size: 'sm', action: 'tasks-close' })}</span>
+                        </header>
+                        <form data-task-form class="flex shrink-0 items-center gap-1.5 px-3 pb-2">
+                            <input type="text" name="task-new" data-task-input placeholder="Add a task..." spellcheck="false" autocomplete="off" class="${ui.cls.input} flex-1 py-2">
+                            ${ui.iconButton('plus', { tip: 'Add task', variant: 'secondary', size: 'md', action: 'task-submit' })}
+                        </form>
+                        <div data-scroll="lane" data-tasks-list class="min-h-0 flex-1 overflow-y-auto px-2 pb-3"></div>
+                    </aside>
+                </div>
+            </div>`;
+        },
+
+        async mount(el) {
+            pages.dashboard.root = el;
+            pages.dashboard.away = new AbortController();
+            const { signal } = pages.dashboard.away;
+            const deck = el.querySelector('[data-capture-deck]');
+            const topSlot = el.querySelector('[data-capture-slot="top"]');
+            const sideSlot = el.querySelector('[data-capture-slot="side"]');
+            const wideMQ = matchMedia('(min-width: 1536px)');
+            const syncCaptureSlot = () => {
+                const target = wideMQ.matches ? sideSlot : topSlot;
+                if (deck.parentElement !== target) target.appendChild(deck);
+            };
+            syncCaptureSlot();
+            wideMQ.addEventListener('change', syncCaptureSlot, { signal });
+
+            const tasksPanel = el.querySelector('[data-tasks-panel]');
+            const tasksBackdrop = el.querySelector('[data-tasks-backdrop]');
+            const lgMQ = matchMedia('(min-width: 1024px)');
+            const syncTasksDrawer = () => {
+                if (lgMQ.matches) {
+                    state.tasksOpen = false;
+                    tasksPanel.style.translate = '';
+                    tasksPanel.inert = false;
+                    tasksBackdrop.classList.add('hidden');
+                } else {
+                    tasksPanel.style.translate = state.tasksOpen ? '0' : '';
+                    tasksPanel.inert = !state.tasksOpen;
+                    tasksBackdrop.classList.toggle('hidden', !state.tasksOpen);
+                }
+            };
+            pages.dashboard.syncTasksDrawer = syncTasksDrawer;
+            syncTasksDrawer();
+            lgMQ.addEventListener('change', syncTasksDrawer, { signal });
+            tasksBackdrop.addEventListener('click', () => { state.tasksOpen = false; syncTasksDrawer(); }, { signal });
+
+            const feed = el.querySelector('[data-dash-feed]');
+            pages.dashboard.cols = columnCountFor(feed.clientWidth);
+            pages.dashboard.ro = new ResizeObserver(() => {
+                const next = columnCountFor(feed.clientWidth);
+                if (next !== pages.dashboard.cols) {
+                    pages.dashboard.cols = next;
+                    if (state.draftsStatus === 'ready') pages.dashboard.drawBody();
+                }
+            });
+            pages.dashboard.ro.observe(feed);
+
+            ui.dropOverlay({
+                root: el,
+                name: 'global-drop',
+                title: 'Drop files to share',
+                hint: 'Uploaded with your selected expiration setting',
+                multiple: true,
+                signal,
+            });
+
+            el.addEventListener('ui-change', async (e) => {
+                if (e.detail.name === 'drafts-q') {
+                    state.draftQuery = e.detail.value;
+                    pages.dashboard.drawBody();
+                } else if (e.detail.name === 'drafts-filter') {
+                    state.draftFilter = e.detail.value;
+                    pages.dashboard.drawBody();
+                } else if (e.detail.name === 'drafts-sort') {
+                    state.draftSort = e.detail.value;
+                    try { localStorage.setItem(SORT_KEY, e.detail.value); } catch {}
+                    pages.dashboard.drawBody();
+                } else if (e.detail.name === 'composer-expiry') {
+                    const select = el.querySelector('[data-name="composer-expiry"]');
+                    if (e.detail.value !== 'custom') {
+                        state.composerExpiry = e.detail.value;
+                        state.composerISO = null;
+                        return;
+                    }
+                    const iso = await pickExpiryDate(state.composerISO);
+                    if (iso) {
+                        state.composerExpiry = 'custom';
+                        state.composerISO = iso;
+                        select.querySelector('[data-select-label]').textContent = shortDate(iso);
+                    } else {
+                        const back = state.composerExpiry ?? state.settings.defaultExpiry;
+                        select.dataset.value = back;
+                        select.querySelector('[data-select-label]').textContent = state.composerISO ? shortDate(state.composerISO) : EXPIRY_OPTIONS.find((o) => o.value === back).label;
+                    }
+                } else if (e.detail.name === 'global-drop' || e.detail.name === 'composer-files' || e.detail.name === 'composer-drop') {
+                    await pages.dashboard.upload(e.detail.value);
+                }
+            });
+
+            const composer = el.querySelector('[data-composer]');
+            const titleInput = composer.querySelector('[data-composer-title]');
+            const text = composer.querySelector('[data-composer-text]');
+            const grow = () => {
+                text.style.height = 'auto';
+                text.style.height = `${Math.max(56, text.scrollHeight)}px`;
+            };
+            text.addEventListener('input', grow);
+            text.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) composer.requestSubmit();
+            });
+            titleInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    text.focus();
+                }
+            });
+            text.addEventListener('paste', (e) => {
+                const files = [...(e.clipboardData?.files || [])];
+                if (!files.length) return;
+                e.preventDefault();
+                pages.dashboard.upload(files);
+            });
+            composer.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const content = text.value.trim();
+                if (!content) return text.focus();
+                const title = titleInput.value.trim();
+                await api('/api/drafts', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        kind: 'snippet',
+                        title,
+                        content,
+                        color: state.composerColor,
+                        expiresAt: pages.dashboard.composerISO(),
+                    }),
+                });
+                titleInput.value = '';
+                text.value = '';
+                state.composerColor = 'neutral';
+                pages.dashboard.syncComposerColor();
+                grow();
+                ui.toast('Snippet saved', { tone: 'green', icon: 'circle-check' });
+                await pages.dashboard.load();
+            });
+
+            const taskForm = el.querySelector('[data-task-form]');
+            const taskInput = el.querySelector('[data-task-input]');
+            taskForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const value = taskInput.value.trim();
+                if (!value) return taskInput.focus();
+                taskInput.value = '';
+                const created = await api('/api/tasks', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text: value }),
+                });
+                state.tasks.unshift(created);
+                pages.dashboard.drawTasks();
+            });
+
+            document.addEventListener('paste', async (e) => {
+                if (ui.modal.stack.length || e.target.closest?.(TEXT_FIELD)) return;
+                const files = [...(e.clipboardData?.files || [])];
+                const pasted = e.clipboardData?.getData('text/plain');
+                if (files.length) {
+                    e.preventDefault();
+                    await pages.dashboard.upload(files);
+                } else if (pasted?.trim()) {
+                    e.preventDefault();
+                    text.value = pasted;
+                    text.focus();
+                    grow();
+                }
+            }, { signal });
+
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && state.tasksOpen) {
+                    state.tasksOpen = false;
+                    syncTasksDrawer();
+                    return;
+                }
+                if (e.metaKey || e.ctrlKey || e.altKey || ui.modal.stack.length || e.target.closest?.(TEXT_FIELD)) return;
+                if (e.key === '/') {
+                    e.preventDefault();
+                    el.querySelector('[data-name="drafts-q"]')?.focus();
+                } else if (e.key === 'n') {
+                    e.preventDefault();
+                    text.focus();
+                }
+            }, { signal });
+
+            await Promise.all([pages.dashboard.load(), pages.dashboard.loadTasks()]);
+        },
+
+        leave() {
+            pages.dashboard.away?.abort();
+            pages.dashboard.away = null;
+            pages.dashboard.ro?.disconnect();
+            pages.dashboard.ro = null;
+            pages.dashboard.root = null;
+        },
+
+        theme() {
+            pages.dashboard.drawBody();
+        },
+
+        syncComposerColor() {
+            const root = pages.dashboard.root;
+            if (!root) return;
+            const tint = root.querySelector('[data-composer-tint]');
+            const dot = root.querySelector('[data-composer-dot]');
+            if (!tint || !dot) return;
+            for (const c of DRAFT_COLORS) {
+                if (c !== 'neutral') tint.classList.remove(`bg-${c}/10`);
+            }
+            if (state.composerColor !== 'neutral') tint.classList.add(`bg-${state.composerColor}/10`);
+            dot.className = `size-3.5 rounded-full ${state.composerColor === 'neutral' ? 'bg-surface2 ring-1 ring-overlay0' : `bg-${state.composerColor}`}`;
+        },
+
+        async load({ silent = false } = {}) {
+            if (!silent) {
+                state.draftsStatus = 'loading';
+                pages.dashboard.drawBody();
+            }
+            try {
+                state.drafts = await api('/api/drafts');
+                state.draftsStatus = 'ready';
+            } catch (err) {
+                if (!silent) {
+                    state.draftsStatus = 'error';
+                    state.draftsError = err.message;
+                }
+            }
+            pages.dashboard.drawBody();
+        },
+
+        async loadTasks() {
+            try {
+                state.tasks = await api('/api/tasks');
+            } catch {}
+            pages.dashboard.drawTasks();
+        },
+
+        composerISO() {
+            const preset = state.composerExpiry ?? state.settings.defaultExpiry;
+            return preset === 'custom' ? state.composerISO : computeExpiryISO(preset);
+        },
+
+        async upload(files) {
+            if (!files?.length) return;
+            const expiresAt = pages.dashboard.composerISO();
+            const form = new FormData();
+            if (expiresAt) form.append('expiresAt', expiresAt);
+            for (const file of files) {
+                form.append('files', file, file.name || `pasted-${Date.now()}.bin`);
+            }
+            ui.cursor.progress(true);
+            try {
+                await api('/api/drafts', { method: 'POST', body: form });
+                ui.toast(`Uploaded ${files.length} file${files.length > 1 ? 's' : ''}`, { tone: 'green', icon: 'file-check' });
+            } catch (err) {
+                ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
+            } finally {
+                ui.cursor.progress(false);
+            }
+            await pages.dashboard.load();
+        },
+
+        matching() {
+            const q = state.draftQuery.trim().toLowerCase();
+            return state.drafts.filter((d) => {
+                if (state.draftFilter !== 'all' && d.kind !== state.draftFilter) return false;
+                if (!q) return true;
+                return `${d.title} ${d.content || ''} ${d.mime || ''}`.toLowerCase().includes(q);
+            });
+        },
+
+        sortItems(list) {
+            const cmp = {
+                newest: (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt),
+                oldest: (a, b) => new Date(a.updatedAt) - new Date(b.updatedAt),
+                name: (a, b) => a.title.localeCompare(b.title),
+                size: (a, b) => (b.size || 0) - (a.size || 0),
+                expiry: (a, b) => (a.expiresAt ? new Date(a.expiresAt).getTime() : Infinity) - (b.expiresAt ? new Date(b.expiresAt).getTime() : Infinity),
+            }[state.draftSort];
+            return list.slice().sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || cmp(a, b));
+        },
+
+        partitioned() {
+            const matched = pages.dashboard.matching();
+            return {
+                live: pages.dashboard.sortItems(matched.filter((d) => !isExpired(d))),
+                expired: pages.dashboard.sortItems(matched.filter(isExpired)),
+            };
+        },
+
+        visible() {
+            const { live, expired } = pages.dashboard.partitioned();
+            return state.showExpired ? [...live, ...expired] : live;
+        },
+
+        drawBulkBar() {
+            const root = pages.dashboard.root;
+            if (!root) return;
+            const bar = root.querySelector('[data-bulk-bar]');
+            const topSlot = root.querySelector('[data-capture-slot="top"]');
+            bar.hidden = !state.selecting;
+            topSlot.classList.toggle('hidden', state.selecting);
+            root.querySelector('[data-action="drafts-select-mode"]')?.setAttribute('aria-pressed', String(state.selecting));
+            if (!state.selecting) return;
+            const n = state.selected.size;
+            bar.innerHTML = `
+                <span class="text-sm text-text tabular-nums">${n} selected</span>
+                ${ui.button(n && n === pages.dashboard.visible().length ? 'Clear' : 'Select all', { size: 'sm', variant: 'ghost', action: 'drafts-select-all' })}
+                <span class="ml-auto flex items-center gap-2">
+                    ${ui.button('Download ZIP', { icon: 'archive', size: 'sm', disabled: n === 0, collapse: true, action: 'drafts-bulk-zip' })}
+                    ${ui.button('Delete', { icon: 'trash-2', size: 'sm', variant: 'danger', disabled: n === 0, collapse: true, action: 'drafts-bulk-delete' })}
+                    ${ui.iconButton('x', { tip: 'Done selecting', size: 'sm', action: 'drafts-select-mode' })}
+                </span>`;
+            ui.icons(bar);
+        },
+
+        actionsFor(d) {
+            const id = ui.esc(d.id);
+            const checked = state.selected.has(d.id);
+            if (state.selecting) {
+                return `<button type="button" role="checkbox" aria-checked="${checked}" aria-label="Select ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="grid size-8 shrink-0 place-items-center rounded-full ${ui.cls.focus}"><span class="grid size-5 place-items-center rounded-lg ${checked ? 'bg-mauve text-crust' : 'bg-surface1'}">${checked ? '<i data-icon="check" class="size-3.5" stroke-width="3"></i>' : ''}</span></button>`;
+            }
+            const quick = d.kind === 'file'
+                ? `<a href="/download/${id}" download aria-label="Download" data-tip="Download" class="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-overlay1 transition-colors hover:bg-surface0 hover:text-text ${ui.cls.focus}"><i data-icon="download" class="size-4"></i></a>`
+                : ui.iconButton('copy', { tip: 'Copy', size: 'sm', action: 'copy-text', attrs: `data-id="${id}"` });
+            return `${quick}${ui.iconButton('ellipsis', { tip: 'More', size: 'sm', action: 'draft-menu', attrs: `data-id="${id}"` })}`;
+        },
+
+        cardHtml(d) {
+            const exp = fmtExpiry(d.expiresAt);
+            const expired = isExpired(d);
+            const checked = state.selected.has(d.id);
+            const id = ui.esc(d.id);
+            const ring = checked ? 'outline-2 -outline-offset-2 outline-mauve' : '';
+            const dim = expired ? 'opacity-70' : '';
+            const expirySpan = exp ? `<span data-tip="${ui.esc(exp.tip)}" class="${exp.tone === 'neutral' ? 'text-overlay1' : ui.tone.text(exp.tone)}">${exp.label}</span>` : '';
+
+            if (d.kind === 'snippet') {
+                const color = d.color && d.color !== 'neutral' ? d.color : '';
+                const tint = color ? `bg-${color}/10` : '';
+                const marker = d.pinned
+                    ? `<i data-icon="pin" class="size-3.5 shrink-0 ${color ? `text-${color}` : 'text-mauve'}"></i>`
+                    : '';
+                return `<article data-draft-card="${id}" class="overflow-hidden rounded-3xl bg-mantle ${ring} ${dim}">
+                    <div class="flex flex-col ${tint}">
+                        <header class="flex items-center gap-1 pt-3.5 pr-2.5 pl-4 pb-1">
+                            <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-0.5 text-left ${ui.cls.focus}">
+                                ${marker}
+                                <span data-tip="${ui.esc(d.title)}" data-tip-truncate class="truncate font-display text-[15px] font-medium text-text transition-colors hover:text-mauve">${ui.esc(d.title)}</span>
+                            </button>
+                            <span class="flex shrink-0 items-center">${pages.dashboard.actionsFor(d)}</span>
+                        </header>
+                        <div data-action="draft-open" data-id="${id}" class="cursor-pointer px-4 py-1.5">
+                            <div data-md-card="${id}" class="markdown-body markdown-compact max-h-56 overflow-hidden"></div>
+                        </div>
+                        <footer class="flex items-center justify-between gap-2 px-4 pt-1.5 pb-3.5 text-xs text-overlay1 tabular-nums">
+                            <span>${fmtSize(d.size)} · ${fmtAge(d.updatedAt || d.createdAt)}</span>
+                            ${expirySpan}
+                        </footer>
+                    </div>
+                </article>`;
+            }
+
+            if (d.mediaKind === 'image' || d.mediaKind === 'video') {
+                const media = d.mediaKind === 'image'
+                    ? `<img src="${ui.esc(d.src)}" alt="" draggable="false" class="h-44 w-full object-cover">`
+                    : `${d.poster
+                        ? `<img src="${ui.esc(d.poster)}" alt="" draggable="false" class="h-44 w-full object-cover">`
+                        : `<video data-video-thumb src="${ui.esc(d.src)}#t=0.1" muted playsinline preload="metadata" class="pointer-events-none h-44 w-full object-cover"></video>`}
+                       <span class="dark absolute bottom-2.5 left-2.5 flex h-7 items-center gap-1.5 rounded-full bg-crust/80 px-2.5 font-mono text-[11px] text-text tabular-nums">${fillIcon('play', 'size-3')}<span data-video-dur>${d.duration ? ui.clock(d.duration) : 'Video'}</span></span>`;
+                return `<article data-draft-card="${id}" class="flex flex-col overflow-hidden rounded-3xl bg-mantle ${ring} ${dim}">
+                    <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="relative block h-44 w-full overflow-hidden bg-crust text-left ${ui.cls.focus}">${media}</button>
+                    <footer class="flex items-center gap-1 py-3 pr-2.5 pl-4">
+                        <div class="min-w-0 flex-1">
+                            <h3 class="flex items-center gap-1.5 text-sm font-medium text-text">${d.pinned ? '<i data-icon="pin" class="size-3.5 shrink-0 text-mauve"></i>' : ''}<span data-tip="${ui.esc(d.title)}" data-tip-truncate class="truncate">${ui.esc(d.title)}</span></h3>
+                            <p class="mt-0.5 truncate text-xs text-overlay1 tabular-nums">${fmtSize(d.size)} · ${fmtAge(d.updatedAt || d.createdAt)}${exp ? ` · ${expirySpan}` : ''}</p>
+                        </div>
+                        <span class="flex shrink-0 items-center">${pages.dashboard.actionsFor(d)}</span>
+                    </footer>
+                </article>`;
+            }
+
+            if (d.mediaKind === 'code' || d.mediaKind === 'csv') {
+                const [ic, tone] = fileMetaIcon(d);
+                const snippet = String(d.content || '').split('\n').slice(0, 4).join('\n');
+                return `<article data-draft-card="${id}" class="flex flex-col overflow-hidden rounded-3xl bg-mantle ${ring} ${dim}">
+                    <header class="flex items-center gap-1 pt-3.5 pr-2.5 pl-4 pb-2">
+                        <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left ${ui.cls.focus}">
+                            ${ui.tile(ic, tone, 'sm')}
+                            <span data-tip="${ui.esc(d.title)}" data-tip-truncate class="min-w-0 flex-1 truncate text-sm font-medium text-text transition-colors hover:text-mauve">${ui.esc(d.title)}</span>
+                        </button>
+                        <span class="flex shrink-0 items-center">${pages.dashboard.actionsFor(d)}</span>
+                    </header>
+                    ${snippet ? `<div data-action="draft-open" data-id="${id}" class="cursor-pointer px-4 pb-2"><pre class="max-h-24 overflow-hidden rounded-2xl bg-base px-3 py-2.5 font-mono text-[11px] leading-relaxed text-subtext1">${ui.esc(snippet)}</pre></div>` : ''}
+                    <footer class="flex items-center justify-between gap-2 px-4 pt-0.5 pb-3.5 text-xs text-overlay1 tabular-nums">
+                        <span>${fmtSize(d.size)} · ${fmtAge(d.updatedAt || d.createdAt)}</span>
+                        ${expirySpan}
+                    </footer>
+                </article>`;
+            }
+
+            const [ic, tone] = fileMetaIcon(d);
+            const extra = d.mediaKind === 'pdf' && d.pages ? `${d.pages}p · ` : '';
+            return `<article data-draft-card="${id}" class="flex items-center gap-2 overflow-hidden rounded-3xl bg-mantle py-3.5 pr-2.5 pl-4 ${ring} ${dim}">
+                <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="flex min-w-0 flex-1 items-center gap-3 rounded-2xl text-left ${ui.cls.focus}">
+                    ${ui.tile(ic, tone, 'md')}
+                    <span class="min-w-0 flex-1">
+                        <span class="flex items-center gap-1.5 text-sm font-medium text-text">${d.pinned ? '<i data-icon="pin" class="size-3.5 shrink-0 text-mauve"></i>' : ''}<span data-tip="${ui.esc(d.title)}" data-tip-truncate class="${ui.cls.rowText}">${ui.esc(d.title)}</span></span>
+                        <span class="mt-0.5 block truncate text-xs text-overlay1 tabular-nums">${extra}${fmtSize(d.size)} · ${fmtAge(d.updatedAt || d.createdAt)}${exp ? ` · ${expirySpan}` : ''}</span>
+                    </span>
+                </button>
+                <span class="flex shrink-0 items-center">${pages.dashboard.actionsFor(d)}</span>
+            </article>`;
+        },
+
+        masonryHtml(items, cols) {
+            if (cols <= 1) return `<div class="flex flex-col gap-4">${items.map((d) => pages.dashboard.cardHtml(d)).join('')}</div>`;
+            const buckets = Array.from({ length: cols }, () => ({ weight: 0, html: [] }));
+            for (const d of items) {
+                let target = buckets[0];
+                for (let i = 1; i < buckets.length; i++) {
+                    if (buckets[i].weight < target.weight) target = buckets[i];
+                }
+                target.html.push(pages.dashboard.cardHtml(d));
+                target.weight += cardWeight(d);
+            }
+            const gridCls = { 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' }[cols] || 'grid-cols-3';
+            return `<div class="grid ${gridCls} items-start gap-4">${buckets.map((b) => `<div class="flex min-w-0 flex-col gap-4">${b.html.join('')}</div>`).join('')}</div>`;
+        },
+
+        drawBody() {
+            const root = pages.dashboard.root;
+            if (!root) return;
+            pages.dashboard.drawBulkBar();
+            const host = root.querySelector('[data-drafts-body]');
+            const feed = root.querySelector('[data-dash-feed]');
+            const cols = pages.dashboard.cols || columnCountFor(feed.clientWidth);
+            const gridCls = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' }[cols] || 'grid-cols-3';
+
+            if (state.draftsStatus === 'loading') {
+                host.innerHTML = `<div class="grid ${gridCls} gap-4">${Array.from({ length: 6 }, () => `<div class="flex flex-col gap-2.5 rounded-3xl bg-mantle p-4">
+                    ${ui.skeleton('h-4 w-1/2')}${ui.skeleton('h-3 w-full')}${ui.skeleton('h-3 w-4/5')}${ui.skeleton('h-3 w-2/3')}
+                    <div class="mt-4 flex justify-between">${ui.skeleton('h-3 w-24')}${ui.skeleton('h-3 w-12')}</div>
+                </div>`).join('')}</div>`;
+                return;
+            }
+            if (state.draftsStatus === 'error') {
+                host.innerHTML = ui.banner({
+                    tone: 'red',
+                    icon: 'circle-alert',
+                    title: 'Could not load items',
+                    body: ui.esc(state.draftsError),
+                    actions: ui.button('Retry', { icon: 'rotate-cw', size: 'sm', action: 'drafts-retry' }),
+                });
+                ui.icons(host);
+                return;
+            }
+
+            const { live, expired } = pages.dashboard.partitioned();
+            const rendered = state.showExpired ? [...live, ...expired] : live;
+
+            if (!live.length && (!expired.length || !state.showExpired)) {
+                const expiredNotice = expired.length
+                    ? ui.button(`Show ${expired.length} expired`, { size: 'sm', action: 'dash-toggle-expired' })
+                    : '';
+                host.innerHTML = ui.empty({
+                    icon: state.draftQuery ? 'search-x' : 'inbox',
+                    title: state.draftQuery ? 'No matching items' : 'Nothing shared yet',
+                    hint: state.draftQuery ? `Nothing matches <span class="font-mono text-subtext0">${ui.esc(state.draftQuery)}</span>.` : 'Write a snippet or drop files anywhere on the page.',
+                    action: expiredNotice,
+                });
+                ui.icons(host);
+                return;
+            }
+
+            let html = live.length ? pages.dashboard.masonryHtml(live, cols) : '';
+            if (expired.length) {
+                html += `<div data-expired-divider class="${live.length ? 'mt-6' : 'mt-1'} flex items-center gap-3">
+                    <span class="h-px flex-1 bg-surface1"></span>
+                    <span class="flex items-center gap-1.5 text-xs text-overlay1">
+                        <i data-icon="clock" class="size-3.5"></i>
+                        <span>${expired.length} expired ${expired.length === 1 ? 'item' : 'items'}</span>
+                        ${ui.button(state.showExpired ? 'Hide' : 'Show', { variant: 'ghost', size: 'sm', action: 'dash-toggle-expired' })}
+                    </span>
+                    <span class="h-px flex-1 bg-surface1"></span>
+                </div>`;
+                if (state.showExpired) {
+                    html += `<section data-expired-section aria-label="Expired items" class="mt-4">${pages.dashboard.masonryHtml(expired, cols)}</section>`;
+                }
+            }
+
+            host.innerHTML = html;
+            ui.icons(host);
+            ui.cursor.resolveAt();
+
+            host.querySelectorAll('video[data-video-thumb]').forEach((v) => {
+                v.addEventListener('loadedmetadata', () => {
+                    if (!Number.isFinite(v.duration) || v.duration <= 0) return;
+                    const dur = v.parentElement?.querySelector('[data-video-dur]');
+                    if (dur) dur.textContent = ui.clock(v.duration);
+                }, { once: true });
+            });
+
+            const seq = ++pages.dashboard.renderSeq;
+            const snippets = rendered.filter((d) => d.kind === 'snippet');
+            Promise.all(snippets.map((d) => {
+                const box = host.querySelector(`[data-md-card="${CSS.escape(d.id)}"]`);
+                if (!box) return null;
+                return md.render(box, d.content, { draftId: d.id, compact: true, mermaidOn: false });
+            })).then(() => {
+                if (seq !== pages.dashboard.renderSeq) return;
+            });
+        },
+
+        drawTasks() {
+            const root = pages.dashboard.root;
+            if (!root) return;
+            const open = state.tasks.filter((t) => !t.done);
+            const done = state.tasks.filter((t) => t.done);
+
+            const countHost = root.querySelector('[data-tasks-count]');
+            const clearHost = root.querySelector('[data-tasks-clear]');
+            const badge = root.querySelector('[data-tasks-badge]');
+            const list = root.querySelector('[data-tasks-list]');
+
+            countHost.innerHTML = ui.count(open.length, open.length ? 'mauve' : 'neutral');
+            clearHost.innerHTML = done.length ? ui.button('Clear done', { variant: 'ghost', size: 'sm', action: 'tasks-clear-done' }) : '';
+            if (badge) {
+                badge.hidden = open.length === 0;
+                badge.textContent = String(open.length);
+            }
+
+            if (!state.tasks.length) {
+                list.innerHTML = ui.empty({ icon: 'list-todo', title: 'No tasks yet', hint: 'Add quick reminders above.', fill: false });
+                ui.icons(root.querySelector('[data-tasks-panel]'));
+                return;
+            }
+
+            const row = (t) => `<li class="flex items-start gap-2 rounded-2xl px-2.5 py-2 transition-colors hover:bg-surface0/50">
+                <button type="button" role="checkbox" aria-checked="${Boolean(t.done)}" aria-label="${ui.esc(t.text)}" data-action="task-toggle" data-id="${ui.esc(t.id)}" class="group/check -my-1.5 -ml-1.5 grid size-8 shrink-0 place-items-center rounded-full ${ui.cls.focus}">
+                    <span class="grid size-5 place-items-center rounded-full transition-colors ${t.done ? 'bg-green text-crust' : 'bg-surface1 group-hover/check:bg-surface2'}">${t.done ? '<i data-icon="check" class="size-3.5" stroke-width="3"></i>' : ''}</span>
+                </button>
+                <span class="min-w-0 flex-1 text-sm leading-5 break-words ${t.done ? 'text-overlay0 line-through' : 'text-text'}">${ui.esc(t.text)}</span>
+                <button type="button" aria-label="Delete task" data-tip="Delete" data-action="task-delete" data-id="${ui.esc(t.id)}" class="-my-1.5 -mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-overlay1 transition-colors hover:bg-red/15 hover:text-red ${ui.cls.focus}"><i data-icon="x" class="size-3.5"></i></button>
+            </li>`;
+
+            const dividerRow = open.length && done.length ? '<li aria-hidden="true" class="mx-2.5 my-1.5 h-px bg-surface0"></li>' : '';
+            list.innerHTML = `<ul class="flex flex-col gap-0.5">${open.map(row).join('')}${dividerRow}${done.map(row).join('')}</ul>`;
+            ui.icons(root.querySelector('[data-tasks-panel]'));
+            ui.cursor.resolveAt();
+        },
+    },
+
+    resources: {
+        nav: ['Resources', 'library'],
+        away: null,
+        root: null,
+
+        render() {
+            return `<div class="flex h-full min-h-0 flex-col">
+                ${pageHead('Resources')}
+                <div class="flex min-h-0 flex-1">
+                    <nav data-scroll="lane" data-path-tree aria-label="Paths" class="mr-4 min-h-0 w-60 shrink-0 overflow-y-auto pb-2 max-md:hidden"></nav>
+                    <section class="flex min-w-0 flex-1 flex-col rounded-3xl bg-mantle">
+                        <header data-bar class="flex shrink-0 flex-wrap items-center gap-2 px-3 pt-3 pb-2 sm:px-4">
+                            <div class="flex min-w-0 items-center gap-2 max-md:hidden">
+                                <h2 data-res-title class="truncate font-display text-lg font-medium text-text">All resources</h2>
+                                <span data-res-count></span>
+                            </div>
+                            <span data-res-path-pick class="md:hidden max-md:mr-auto"></span>
+                            <span class="min-w-44 max-w-xs flex-1 md:ml-auto max-md:order-last max-md:max-w-none max-md:basis-full">${ui.search({ name: 'res-q', placeholder: 'Search resources...', value: state.resQuery, shortcut: ['/'] })}</span>
+                            ${ui.select({
+                                name: 'res-health',
+                                value: state.resHealth,
+                                pill: true,
+                                size: 'sm',
+                                collapse: true,
+                                icon: 'list-filter',
+                                options: [
+                                    { value: 'all', label: 'All health', icon: 'list-filter' },
+                                    { value: 'healthy', label: 'Healthy', dot: 'green' },
+                                    { value: 'unhealthy', label: 'Unhealthy', dot: 'red' },
+                                    { value: 'pending', label: 'Pending', dot: 'overlay0' },
+                                ],
+                            })}
+                            ${ui.button('Add resource', { icon: 'plus', variant: 'primary', size: 'sm', collapse: true, action: 'res-new' })}
+                        </header>
+                        <div data-scroll="lane" data-res-body class="min-h-0 flex-1 overflow-y-auto px-2 pb-2"></div>
+                    </section>
+                </div>
+            </div>`;
+        },
+
+        async mount(el) {
+            pages.resources.root = el;
+            pages.resources.away = new AbortController();
+            const { signal } = pages.resources.away;
+
+            el.addEventListener('ui-change', (e) => {
+                if (e.detail.name === 'res-q') { state.resQuery = e.detail.value; pages.resources.drawList(); }
+                else if (e.detail.name === 'res-health') { state.resHealth = e.detail.value; pages.resources.drawList(); }
+                else if (e.detail.name === 'res-path') { state.resPath = e.detail.value; pages.resources.drawTree(); pages.resources.drawList(); }
+            });
+
+            el.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-res-path]');
+                if (!btn) return;
+                state.resPath = btn.dataset.resPath;
+                pages.resources.drawTree();
+                pages.resources.drawList();
+            });
+
+            document.addEventListener('keydown', (e) => {
+                if (e.key === '/' && !e.metaKey && !e.ctrlKey && !ui.modal.stack.length && !e.target.closest?.(TEXT_FIELD)) {
+                    e.preventDefault();
+                    el.querySelector('[data-name="res-q"]')?.focus();
+                }
+            }, { signal });
+
+            await pages.resources.load();
+        },
+
+        leave() {
+            pages.resources.away?.abort();
+            pages.resources.away = null;
+            pages.resources.root = null;
+        },
+
+        async load({ silent = false } = {}) {
+            if (!silent) {
+                state.linksStatus = 'loading';
+                pages.resources.drawList();
+            }
+            try {
+                state.links = await api('/api/links');
+                state.linksStatus = 'ready';
+            } catch (err) {
+                if (!silent) {
+                    state.linksStatus = 'error';
+                    state.linksError = err.message;
+                }
+            }
+            pages.resources.drawTree();
+            pages.resources.drawList();
+        },
+
+        buildTree() {
+            const root = { name: '', path: [], count: 0, children: new Map() };
+            state.links.forEach((l) => {
+                root.count++;
+                let node = root;
+                (l.path?.length ? l.path : ['Uncategorized']).forEach((seg) => {
+                    if (!node.children.has(seg)) node.children.set(seg, { name: seg, path: [...node.path, seg], count: 0, children: new Map() });
+                    node = node.children.get(seg);
+                    node.count++;
+                });
+            });
+            return root;
+        },
+
+        drawTree() {
+            const root = pages.resources.root;
+            if (!root) return;
+            const nav = root.querySelector('[data-path-tree]');
+            const tree = pages.resources.buildTree();
+            const row = (label, pathStr, count, depth, icon = 'folder') => {
+                const on = state.resPath === pathStr;
+                return `<button type="button" data-res-path="${ui.esc(pathStr)}" style="padding-left:${12 + depth * 16}px" class="flex h-9 w-full items-center gap-2.5 rounded-xl pr-3 text-left text-sm transition-colors ${on ? 'bg-surface0 text-text' : 'text-subtext0 hover:bg-surface0/50 hover:text-text'} ${ui.cls.focus}">
+                    <i data-icon="${icon}" class="size-4 shrink-0 ${on ? 'text-mauve' : 'text-overlay1'}"></i>
+                    <span class="min-w-0 flex-1 truncate">${ui.esc(label)}</span>
+                    ${ui.count(count, on ? 'mauve' : 'neutral')}
+                </button>`;
+            };
+            const walk = (node, depth) => [...node.children.values()]
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map((child) => `${row(child.name, child.path.join('/'), child.count, depth)}${walk(child, depth + 1)}`).join('');
+            nav.innerHTML = `<p class="${ui.cls.group}">Paths</p>${row('All resources', '', tree.count, 0, 'library')}${walk(tree, 0)}`;
+            ui.icons(nav);
+
+            const flat = (node) => [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name)).flatMap((c) => [{ value: c.path.join('/'), label: c.path.join(' / ') }, ...flat(c)]);
+            const pick = root.querySelector('[data-res-path-pick]');
+            pick.innerHTML = ui.select({ name: 'res-path', value: state.resPath, pill: true, size: 'sm', icon: 'folder', options: [{ value: '', label: 'All resources', icon: 'library' }, ...flat(tree)] });
+            ui.icons(pick);
+        },
+
+        drawList() {
+            const root = pages.resources.root;
+            if (!root) return;
+            const body = root.querySelector('[data-res-body]');
+            const titleEl = root.querySelector('[data-res-title]');
+            const countEl = root.querySelector('[data-res-count]');
+
+            if (state.linksStatus === 'loading') {
+                body.innerHTML = `<div class="flex flex-col gap-2 p-2">${Array.from({ length: 7 }, () => `<div class="flex items-center gap-3 rounded-2xl bg-surface0/50 p-3">${ui.skeleton('size-5 !rounded-full shrink-0')}<div class="flex flex-1 flex-col gap-2">${ui.skeleton('h-3.5 w-2/5')}${ui.skeleton('h-3 w-3/4')}</div>${ui.skeleton('h-3 w-24 max-md:hidden')}</div>`).join('')}</div>`;
+                return;
+            }
+            if (state.linksStatus === 'error') {
+                body.innerHTML = `<div class="p-3">${ui.banner({
+                    tone: 'red',
+                    icon: 'circle-alert',
+                    title: 'Could not load resources',
+                    body: ui.esc(state.linksError),
+                    actions: ui.button('Retry', { icon: 'rotate-cw', size: 'sm', action: 'res-retry' }),
+                })}</div>`;
+                ui.icons(body);
+                return;
+            }
+
+            const q = state.resQuery.trim().toLowerCase();
+            const list = state.links.filter((l) => {
+                const pathStr = (l.path || ['Uncategorized']).join('/');
+                if (!q && state.resPath && pathStr !== state.resPath && !pathStr.startsWith(`${state.resPath}/`)) return false;
+                const st = (l.health?.status || 'pending').toLowerCase();
+                if (state.resHealth !== 'all' && st !== state.resHealth) return false;
+                if (!q) return true;
+                return `${l.name} ${l.description} ${l.url} ${pathStr}`.toLowerCase().includes(q);
+            });
+
+            titleEl.textContent = q ? 'Search results' : (state.resPath || 'All resources');
+            countEl.innerHTML = ui.count(list.length, 'neutral');
+
+            if (!list.length) {
+                body.innerHTML = ui.empty({
+                    icon: q ? 'search-x' : 'library',
+                    title: q ? 'No matching resources' : 'No resources here',
+                    hint: q ? `Nothing matches <span class="font-mono text-subtext0">${ui.esc(state.resQuery)}</span>.` : 'Add a link to this path.',
+                    action: q ? '' : ui.button('Add resource', { icon: 'plus', variant: 'primary', size: 'sm', action: 'res-new' }),
+                });
+                ui.icons(body);
+                return;
+            }
+
+            body.innerHTML = `<ul class="flex flex-col gap-0.5">${list.map((l) => {
+                const st = (l.health?.status || 'pending').toLowerCase();
+                const [hIcon, hTone, hTip] = st === 'unhealthy'
+                    ? ['triangle-alert', 'text-red', l.health?.error || 'Unhealthy']
+                    : st === 'healthy'
+                        ? ['circle-check', 'text-green', `Healthy (${l.health?.statusCode || 200})`]
+                        : ['circle-help', 'text-overlay1', 'Not checked yet'];
+                const pathStr = (l.path || ['Uncategorized']).join(' / ');
+                return `<li class="group flex items-center gap-3 rounded-2xl px-3 py-2.5 transition-colors hover:bg-surface0/50">
+                    <span data-tip="${ui.esc(hTip)}" class="grid size-6 shrink-0 place-items-center ${hTone}"><i data-icon="${hIcon}" class="size-4"></i></span>
+                    <a href="${ui.esc(safeURL(l.url))}" target="_blank" rel="noopener" class="min-w-0 flex-1 ${ui.cls.focus} rounded-lg">
+                        <span class="flex items-center gap-2">
+                            <span class="min-w-0 ${ui.cls.rowText} text-sm font-medium text-text group-hover:text-mauve transition-colors">${ui.esc(l.name || l.url)}</span>
+                            ${(!state.resPath || q) ? `<span class="shrink-0 max-sm:hidden">${ui.chip(pathStr, { mono: true })}</span>` : ''}
+                        </span>
+                        <span class="mt-0.5 block ${ui.cls.rowText} text-xs text-subtext0">${ui.esc(l.description || l.url)}</span>
+                    </a>
+                    <span class="shrink-0 font-mono text-xs text-overlay1 max-md:hidden">${ui.esc(hostOf(l.url))}</span>
+                    <span class="flex shrink-0 items-center gap-1">
+                        ${ui.iconButton('copy', { tip: 'Copy URL', size: 'sm', action: 'copy-url', attrs: `data-url="${ui.esc(l.url)}"` })}
+                        ${ui.iconButton('ellipsis', { tip: 'Actions', size: 'sm', action: 'res-menu', attrs: `data-id="${ui.esc(l.id)}"` })}
+                    </span>
+                </li>`;
+            }).join('')}</ul>`;
+            ui.icons(body);
+            ui.cursor.resolveAt();
+        },
+    },
+
+    settings: {
+        nav: ['Settings', 'settings-2'],
+
+        render() {
+            const row = (label, control, hint = '') => `<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2"><div class="min-w-0"><p class="text-sm text-text">${label}</p>${hint}</div>${control}</div>`;
+            const transfer = (name) => `<div class="flex gap-2">${ui.button('Export', { icon: 'download', size: 'sm', action: `export-${name}` })}${ui.fileButton({ name: `import-${name}`, label: 'Import', icon: 'upload', accept: '.json', size: 'sm' })}</div>`;
+            const panel = (title, body) => `<section class="${ui.cls.panel} flex min-w-0 flex-col gap-2 p-5"><h2 class="font-display text-[16px] font-medium text-text">${title}</h2><div class="flex flex-col">${body}</div></section>`;
+            const panels = [
+                panel('Preferences', `
+                    ${row('Theme', ui.segmented({ name: 'set-theme', value: ui.theme.light() ? 'light' : 'dark', options: [{ value: 'dark', label: 'Dark', icon: 'moon' }, { value: 'light', label: 'Light', icon: 'sun' }] }))}
+                    ${row('Default expiration', ui.select({ name: 'set-expiry', value: state.settings.defaultExpiry, pill: true, size: 'sm', options: EXPIRY_OPTIONS.filter((p) => p.value !== 'custom') }))}
+                    ${row('Custom cursor and caret', ui.toggle({ name: 'drawn-pointer', label: 'Custom cursor and caret', checked: ui.cursor.drawn }))}`),
+                panel('Backup', `
+                    ${row('Snippets & files', transfer('drafts'), '<p data-count="drafts" class="text-xs text-overlay1 tabular-nums"></p>')}
+                    ${row('Resources', transfer('links'), '<p data-count="links" class="text-xs text-overlay1 tabular-nums"></p>')}`),
+            ];
+            return `<div data-scroll="lane" class="-mr-3.5 h-full overflow-y-auto">${pageHead('Settings')}<div class="grid items-start gap-4 lg:grid-cols-2">${panels.join('')}</div></div>`;
+        },
+
+        async mount(el) {
+            const counts = () => {
+                const live = state.drafts.filter((d) => !isExpired(d));
+                const bytes = live.filter((d) => d.kind === 'file').reduce((s, d) => s + (d.size || 0), 0);
+                el.querySelector('[data-count="drafts"]').textContent = `${live.length} items · ${fmtSize(bytes)}`;
+                el.querySelector('[data-count="links"]').textContent = `${state.links.length} links`;
+            };
+            try {
+                const [d, l] = await Promise.all([api('/api/drafts'), api('/api/links')]);
+                state.drafts = d;
+                state.links = l;
+                counts();
+            } catch {}
+            el.addEventListener('ui-change', async (e) => {
+                if (e.detail.name === 'set-theme') {
+                    ui.theme.set(e.detail.value === 'light');
+                } else if (e.detail.name === 'drawn-pointer') {
+                    ui.cursor.set(e.detail.value);
+                } else if (e.detail.name === 'set-expiry') {
+                    state.settings.defaultExpiry = e.detail.value;
+                    await api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.settings) });
+                    state.composerExpiry = null;
+                    state.composerISO = null;
+                    ui.toast('Default expiration saved', { tone: 'green', icon: 'circle-check' });
+                } else if (e.detail.name === 'import-drafts' || e.detail.name === 'import-links') {
+                    const file = e.detail.value?.[0];
+                    if (!file) return;
+                    const isDrafts = e.detail.name === 'import-drafts';
+                    try {
+                        const text = await file.text();
+                        const res = await api(isDrafts ? '/api/drafts/import' : '/api/links/import', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: text,
+                        });
+                        const [d, l] = await Promise.all([api('/api/drafts'), api('/api/links')]);
+                        state.drafts = d;
+                        state.links = l;
+                        counts();
+                        const n = res.imported || 0;
+                        const noun = isDrafts ? (n === 1 ? 'snippet' : 'snippets') : (n === 1 ? 'link' : 'links');
+                        ui.toast(`Imported ${n} ${noun}`, { tone: 'green', icon: 'file-check' });
+                    } catch (err) {
+                        ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
+                    }
+                }
+            });
+        },
+    },
+};
+
+const app = {
+    current: null,
+    param: '',
+
+    route() {
+        const [name, ...rest] = location.hash.replace(/^#\/?/, '').split('/');
+        if (app.current) pages[app.current].leave?.();
+        app.current = pages[name] ? name : 'dashboard';
+        app.param = decodeURIComponent(rest.join('/'));
+        const old = document.getElementById('view');
+        const el = old.cloneNode(false);
+        old.replaceWith(el);
+        ui.popover.close();
+        ui.tooltip.hide();
+        el.innerHTML = pages[app.current].render();
+        Promise.resolve(pages[app.current].mount?.(el)).catch((err) => ui.toast(err.message, { tone: 'red', icon: 'circle-alert' }));
+        app.renderNav();
+        ui.icons(el);
+        ui.cursor.resolveAt();
+    },
+
+    renderNav() {
+        const nav = document.getElementById('nav');
+        nav.innerHTML = Object.entries(pages).filter(([, p]) => p.nav).map(([key, p]) => {
+            const on = app.current === key;
+            const [label, icon] = p.nav;
+            return `<a href="#/${key}" draggable="false" class="flex h-9 items-center gap-2 rounded-full px-2.5 text-sm whitespace-nowrap transition-colors sm:px-4 ${on ? 'bg-surface0 text-text' : 'text-overlay1 hover:text-text'}" ${on ? 'aria-current="page"' : `data-tip="${ui.esc(label)}" data-tip-collapse data-tip-side="bottom"`}><i data-icon="${icon}" class="size-4 ${on ? 'text-mauve' : ''}"></i><span data-label class="${on ? 'max-sm:hidden' : 'max-xl:hidden'}">${ui.esc(label)}</span></a>`;
+        }).join('');
+        ui.icons(nav);
+    },
+};
+
+ui.on('md-copy', (b) => ui.copy(b.closest('.group').querySelector('code').textContent, b));
+ui.on('viewer-close', () => ui.modal.stack.at(-1)?.close());
+ui.on('reader-zoom-in', () => reader.view?.increaseScale());
+ui.on('reader-zoom-out', () => reader.view?.decreaseScale());
+ui.on('reader-fit', () => {
+    if (reader.view) reader.view.currentScaleValue = reader.view.currentScaleValue === 'page-width' ? 'page-fit' : 'page-width';
+});
+ui.on('reader-open', () => window.open(reader.currentSrc, '_blank', 'noopener'));
+ui.on('vp-toggle', () => vp.toggle());
+ui.on('vp-mute', () => { if (vp.el) vp.el.muted = !vp.el.muted; });
+ui.on('vp-captions', () => vp.toggleCaptions());
+ui.on('vp-fullscreen', () => vp.fullscreen());
+ui.on('vp-speed', (b) => {
+    if (!vp.el) return;
+    const pop = ui.popover.open(b, vp.rates.map((r) => `<button type="button" data-rate="${r}" class="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm tabular-nums transition-colors ${r === vp.el.playbackRate ? 'bg-surface0 text-text' : 'text-subtext0 hover:bg-surface0 hover:text-text'}"><span class="flex-1">${r}x</span>${r === vp.el.playbackRate ? '<i data-icon="check" class="size-4 text-mauve"></i>' : ''}</button>`).join(''), { align: 'end', width: 140 });
+    pop.addEventListener('click', (e) => {
+        const r = e.target.closest('[data-rate]');
+        if (!r) return;
+        vp.el.playbackRate = Number(r.dataset.rate);
+        ui.popover.close();
+        vp.wake();
+    });
+});
+
+ui.on('composer-color', (b) => {
+    const pop = ui.popover.open(b, `<div class="p-1.5">${ui.swatches({ name: 'composer-swatch', value: state.composerColor, colors: DRAFT_COLORS })}</div>`, { align: 'start', width: 220 });
+    pop.addEventListener('ui-change', (e) => {
+        if (e.detail.name !== 'composer-swatch') return;
+        state.composerColor = e.detail.value;
+        pages.dashboard.syncComposerColor();
+        ui.popover.close();
+    });
+});
+
+ui.on('tasks-toggle', () => {
+    state.tasksOpen = !state.tasksOpen;
+    pages.dashboard.syncTasksDrawer?.();
+});
+ui.on('tasks-close', () => {
+    state.tasksOpen = false;
+    pages.dashboard.syncTasksDrawer?.();
+});
+ui.on('task-submit', () => {
+    pages.dashboard.root?.querySelector('[data-task-form]')?.requestSubmit();
+});
+ui.on('task-toggle', async (b) => {
+    const task = state.tasks.find((t) => t.id === b.dataset.id);
+    if (!task) return;
+    task.done = !task.done;
+    pages.dashboard.drawTasks();
+    await api(`/api/tasks/${encodeURIComponent(task.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ done: task.done }),
+    });
+});
+ui.on('task-delete', async (b) => {
+    const id = b.dataset.id;
+    state.tasks = state.tasks.filter((t) => t.id !== id);
+    pages.dashboard.drawTasks();
+    await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+});
+ui.on('tasks-clear-done', async () => {
+    state.tasks = state.tasks.filter((t) => !t.done);
+    pages.dashboard.drawTasks();
+    await api('/api/tasks/clear-done', { method: 'POST' });
+});
+
+ui.on('dash-toggle-expired', () => {
+    state.showExpired = !state.showExpired;
+    pages.dashboard.drawBody();
+    if (state.showExpired) {
+        requestAnimationFrame(() => pages.dashboard.root?.querySelector('[data-expired-section]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    }
+});
+
+ui.on('copy-url', async (b) => {
+    await ui.copy(b.dataset.url);
+    ui.toast('Direct URL copied', { tone: 'green', icon: 'link-2', timeout: 1800 });
+});
+
+ui.on('copy-text', (b) => {
+    const d = state.drafts.find((x) => x.id === b.dataset.id);
+    if (d) ui.copy(d.content || d.title, b);
+});
+
+ui.on('drafts-retry', () => pages.dashboard.load());
+ui.on('res-retry', () => pages.resources.load());
+ui.on('res-new', () => openResourceModal(null));
+
+ui.on('drafts-select-mode', () => {
+    state.selecting = !state.selecting;
+    if (!state.selecting) state.selected.clear();
+    pages.dashboard.drawBody();
+});
+
+ui.on('drafts-select-all', () => {
+    const vis = pages.dashboard.visible();
+    if (state.selected.size === vis.length) state.selected.clear();
+    else vis.forEach((d) => state.selected.add(d.id));
+    pages.dashboard.drawBody();
+});
+
+ui.on('drafts-bulk-zip', async () => {
+    const ids = [...state.selected];
+    const res = await fetch('/api/drafts/zip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+    const blob = await res.blob();
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'shared-bundle.zip' });
+    a.click();
+    URL.revokeObjectURL(a.href);
+    ui.toast(`Downloaded ZIP with ${ids.length} item${ids.length > 1 ? 's' : ''}`, { tone: 'green', icon: 'archive' });
+});
+
+ui.on('drafts-bulk-delete', async () => {
+    const ids = [...state.selected];
+    const ok = await ui.confirm({
+        title: `Delete ${ids.length} item${ids.length > 1 ? 's' : ''}?`,
+        message: 'Selected snippets and files will be permanently removed.',
+        confirmLabel: 'Delete all',
+        danger: true,
+        icon: 'trash-2',
+    });
+    if (!ok) return;
+    await api('/api/drafts/bulk-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+    state.selected.clear();
+    state.selecting = false;
+    ui.toast(`Deleted ${ids.length} item${ids.length > 1 ? 's' : ''}`, { tone: 'red', icon: 'trash-2' });
+    await pages.dashboard.load();
+});
+
+ui.on('draft-open', (b, e) => {
+    if (e.target.closest('[data-action="draft-task"], a[href]')) return;
+    const d = state.drafts.find((x) => x.id === b.dataset.id);
+    if (!d) return;
+    if (state.selecting) {
+        if (state.selected.has(d.id)) state.selected.delete(d.id);
+        else state.selected.add(d.id);
+        pages.dashboard.drawBody();
+        return;
+    }
+    openDraftPreview(d);
+});
+
+ui.on('draft-task', async (box, e) => {
+    e.stopPropagation();
+    const d = state.drafts.find((x) => x.id === box.dataset.draftId);
+    if (!d) return;
+    const targetIdx = Number(box.dataset.taskIndex);
+    let idx = 0;
+    const updated = d.content.replace(/^(\s*[-*+]\s*\[)([ xX])(\])/gm, (m, pre, ch, post) => {
+        if (idx++ === targetIdx) return `${pre}${ch.trim() ? ' ' : 'x'}${post}`;
+        return m;
+    });
+    d.content = updated;
+    await api(`/api/drafts/${encodeURIComponent(d.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: updated }),
+    });
+    const cardBox = document.querySelector(`[data-md-card="${CSS.escape(d.id)}"]`);
+    if (cardBox) md.render(cardBox, updated, { draftId: d.id, compact: true, mermaidOn: false });
+    const modalBody = document.querySelector('[data-snippet-rendered]');
+    if (modalBody) md.render(modalBody, updated, { draftId: d.id, mermaidOn: true });
+});
+
+ui.on('draft-menu', (b) => {
+    const d = state.drafts.find((x) => x.id === b.dataset.id);
+    if (!d) return;
+    const items = [
+        d.kind === 'snippet'
+            ? { icon: 'pencil', label: 'Edit', onSelect: () => openSnippetModal(d) }
+            : { icon: 'pencil', label: 'Rename', onSelect: () => openRenameModal(d) },
+        { icon: 'link-2', label: 'Copy direct URL', onSelect: () => { ui.copy(`${location.origin}/download/${d.id}`); ui.toast('Direct URL copied', { tone: 'green', icon: 'link-2' }); } },
+        { icon: 'clock', label: 'Set expiration', onSelect: () => openExpiryModal(d) },
+        { icon: 'pin', label: d.pinned ? 'Unpin' : 'Pin to top', onSelect: async () => { await api(`/api/drafts/${encodeURIComponent(d.id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned: !d.pinned }) }); await pages.dashboard.load(); } },
+        '-',
+        { icon: 'trash-2', label: 'Delete', danger: true, onSelect: () => deleteDraft(d) },
+    ];
+    ui.menu(b, items);
+});
+
+ui.on('res-menu', (b) => {
+    const l = state.links.find((x) => x.id === b.dataset.id);
+    if (!l) return;
+    ui.menu(b, [
+        { icon: 'external-link', label: 'Open link', onSelect: () => window.open(safeURL(l.url), '_blank', 'noopener') },
+        { icon: 'pencil', label: 'Edit', onSelect: () => openResourceModal(l) },
+        { icon: 'refresh-cw', label: 'Check health', onSelect: async () => {
+            ui.cursor.progress(true);
+            try {
+                const updated = await api(`/api/links/${encodeURIComponent(l.id)}/check`, { method: 'POST' });
+                const h = updated.health || {};
+                if (h.status === 'healthy') ui.toast(`Health check passed (${h.statusCode || 200})`, { tone: 'green', icon: 'circle-check' });
+                else ui.toast(h.error || 'Health check failed', { tone: 'red', icon: 'triangle-alert' });
+                await pages.resources.load({ silent: true });
+            } catch (err) {
+                ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
+            } finally {
+                ui.cursor.progress(false);
+            }
+        } },
+        '-',
+        { icon: 'trash-2', label: 'Delete', danger: true, onSelect: async () => {
+            const ok = await ui.confirm({ title: 'Delete resource?', message: `<span class="font-medium text-text">${ui.esc(l.name)}</span> will be removed from Resources.`, confirmLabel: 'Delete', danger: true, icon: 'trash-2' });
+            if (!ok) return;
+            await api(`/api/links/${encodeURIComponent(l.id)}`, { method: 'DELETE' });
+            ui.toast('Resource deleted', { tone: 'red', icon: 'trash-2' });
+            await pages.resources.load();
+        } },
+    ]);
+});
+
+ui.on('export-drafts', async () => {
+    const data = await api('/api/drafts/export');
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: 'shared-export.json' });
+    a.click();
+    ui.toast('Exported shared-export.json', { tone: 'green', icon: 'download' });
+});
+
+ui.on('export-links', async () => {
+    const data = await api('/api/links/export');
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: 'resources-export.json' });
+    a.click();
+    ui.toast('Exported resources-export.json', { tone: 'green', icon: 'download' });
+});
+
+const connectEvents = () => {
+    if (typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/events');
+    const refreshActive = () => {
+        if (app.current === 'dashboard') {
+            if (state.draftsStatus === 'ready') pages.dashboard.load({ silent: true });
+            pages.dashboard.loadTasks();
+        } else if (app.current === 'resources' && state.linksStatus === 'ready') {
+            pages.resources.load({ silent: true });
+        }
+    };
+    es.addEventListener('reset', () => {
+        api('/api/settings').then((s) => { state.settings = { defaultExpiry: s.defaultExpiry || 'never' }; }).catch(() => {});
+        refreshActive();
+    });
+    es.addEventListener('change', (e) => {
+        if (Date.now() - lastLocalWrite < 400) return;
+        let scope = '';
+        try { scope = JSON.parse(e.data).scope; } catch {}
+        if (scope === 'drafts' && app.current === 'dashboard' && state.draftsStatus === 'ready') pages.dashboard.load({ silent: true });
+        else if (scope === 'tasks' && app.current === 'dashboard') pages.dashboard.loadTasks();
+        else if (scope === 'links' && app.current === 'resources' && state.linksStatus === 'ready') pages.resources.load({ silent: true });
+        else if (scope === 'settings') api('/api/settings').then((s) => { state.settings = { defaultExpiry: s.defaultExpiry || 'never' }; }).catch(() => {});
+    });
+};
+
+ui.initDelegation();
+ui.tooltip.init();
+ui.initScrollObserver();
+ui.initFiles();
+ui.cursor.init();
+ui.caret.init();
+connectEvents();
+window.addEventListener('hashchange', () => app.route());
+window.addEventListener('themechange', () => pages[app.current]?.theme?.(document.getElementById('view')));
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+api('/api/settings').then((s) => { state.settings = { defaultExpiry: s.defaultExpiry || 'never' }; }).catch(() => {}).finally(() => app.route());

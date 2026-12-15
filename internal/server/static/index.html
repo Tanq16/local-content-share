@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Local Content Share</title>
+
+    <link rel="icon" type="image/svg+xml" href="/static/icons/logo.svg">
+
+    <link rel="manifest" href="/static/manifest.json">
+    <meta name="theme-color" content="#11111b">
+    <script src="/static/theme.js"></script>
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Local Content Share">
+
+    <link rel="stylesheet" href="/static/css/inter.css">
+    <link rel="stylesheet" href="/static/css/google-sans.css">
+    <link rel="stylesheet" href="/static/css/jetbrains-mono.css">
+    <link rel="stylesheet" href="/static/css/tailwind.css">
+
+    <style>
+      :root, .dark {
+        color-scheme: dark;
+        --ctp-rosewater: #f5e0dc; --ctp-flamingo: #f2cdcd; --ctp-pink: #f5c2e7;
+        --ctp-mauve: #cba6f7;     --ctp-red: #f38ba8;      --ctp-maroon: #eba0ac;
+        --ctp-peach: #fab387;     --ctp-yellow: #f9e2af;   --ctp-green: #a6e3a1;
+        --ctp-teal: #94e2d5;      --ctp-sky: #89dceb;      --ctp-sapphire: #74c7ec;
+        --ctp-blue: #89b4fa;      --ctp-lavender: #b4befe; --ctp-text: #cdd6f4;
+        --ctp-subtext1: #bac2de;  --ctp-subtext0: #a6adc8; --ctp-overlay2: #9399b2;
+        --ctp-overlay1: #7f849c;  --ctp-overlay0: #6c7086; --ctp-surface2: #585b70;
+        --ctp-surface1: #45475a;  --ctp-surface0: #313244; --ctp-base: #1e1e2e;
+        --ctp-mantle: #181825;    --ctp-crust: #11111b;
+      }
+      .light {
+        color-scheme: light;
+        --ctp-rosewater: #c06552; --ctp-flamingo: #cc5a5d; --ctp-pink: #cd48ad;
+        --ctp-mauve: #8839ef;     --ctp-red: #d20f39;      --ctp-maroon: #e64553;
+        --ctp-peach: #d75200;     --ctp-yellow: #b46f00;   --ctp-green: #269200;
+        --ctp-teal: #008c93;      --ctp-sky: #0086bb;      --ctp-sapphire: #008a9f;
+        --ctp-blue: #1e66f5;      --ctp-lavender: #5f71f8; --ctp-text: #4c4f69;
+        --ctp-subtext1: #545770;  --ctp-subtext0: #5c5f77; --ctp-overlay2: #6c6f85;
+        --ctp-overlay1: #737689;  --ctp-overlay0: #8c8fa1; --ctp-surface2: #bcc0cc;
+        --ctp-surface1: #ccd0da;  --ctp-surface0: #dce0e8; --ctp-base: #e6e9ef;
+        --ctp-mantle: #eff1f5;    --ctp-crust: #f8f9fb;
+      }
+
+      * { scrollbar-width: none; }
+      *::-webkit-scrollbar { display: none; }
+      ::selection { background: color-mix(in oklab, var(--ctp-mauve) 35%, transparent); color: var(--ctp-text); }
+      input:-webkit-autofill { -webkit-text-fill-color: var(--ctp-text); box-shadow: 0 0 0 100px var(--ctp-surface0) inset; caret-color: var(--ctp-text); }
+      [data-busy], [data-busy] * { cursor: wait; }
+
+      @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes pop-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }
+      @keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
+      @keyframes toast-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+      @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+      input[type=range][data-seek]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; border-radius: 9999px; background: var(--ctp-text); transform: scale(0); transition: transform .15s; }
+      input[type=range][data-seek]::-moz-range-thumb { width: 12px; height: 12px; border: none; border-radius: 9999px; background: var(--ctp-text); transform: scale(0); transition: transform .15s; }
+      input[type=range][data-seek]:is(:hover, :focus-visible, :active)::-webkit-slider-thumb { transform: scale(1); }
+      input[type=range][data-seek]:is(:hover, :focus-visible, :active)::-moz-range-thumb { transform: scale(1); }
+
+      .markdown-body { color: var(--ctp-subtext0); line-height: 1.65; font-size: 14px; }
+      .markdown-body > :first-child { margin-top: 0; }
+      .markdown-body > :last-child { margin-bottom: 0; }
+      .markdown-body h1, .markdown-body h2, .markdown-body h3 { margin-top: 20px; margin-bottom: 10px; font-family: 'Google Sans', sans-serif; font-weight: 500; line-height: 1.25; padding-bottom: 0.25em; scroll-margin-top: 16px; }
+      .markdown-body h1 { font-size: 1.6em; color: var(--ctp-lavender); border-bottom: 1px solid var(--ctp-surface0); }
+      .markdown-body h2 { font-size: 1.3em; color: var(--ctp-mauve); border-bottom: 1px solid color-mix(in oklab, var(--ctp-surface0) 50%, transparent); }
+      .markdown-body h3 { font-size: 1.1em; color: var(--ctp-blue); }
+      .markdown-body h4 { font-size: 1em; color: var(--ctp-text); font-weight: 600; margin: 16px 0 6px; }
+      .markdown-body p { margin-bottom: 12px; }
+      .markdown-body strong { color: var(--ctp-text); font-weight: 600; }
+      .markdown-body a { color: var(--ctp-blue); text-decoration: none; }
+      .markdown-body a:hover { text-decoration: underline; }
+      .markdown-body ul, .markdown-body ol { padding-left: 1.5em; margin-bottom: 12px; }
+      .markdown-body ul { list-style-type: disc; }
+      .markdown-body ol { list-style-type: decimal; }
+      .markdown-body li { margin-bottom: 0.25em; }
+      .markdown-body li::marker { color: var(--ctp-overlay1); }
+      .markdown-body li:has(> [role=checkbox], > p > [role=checkbox]) { list-style: none; margin-left: -1.5em; }
+      .markdown-body code { font-family: 'JetBrains Mono', monospace; color: var(--ctp-peach); background-color: var(--ctp-surface0); border-radius: 6px; padding: 0.12em 0.35em; font-size: 0.85em; }
+      .markdown-body pre { position: relative; background-color: var(--ctp-base); border-radius: 1rem; padding: 0.85rem 1rem; margin-bottom: 12px; overflow: auto; }
+      .markdown-body pre code { color: var(--ctp-text); background-color: transparent; padding: 0; font-size: 0.8rem; line-height: 1.6; }
+      .markdown-body blockquote { border-left: 0.25em solid color-mix(in oklab, var(--ctp-surface1) 60%, transparent); padding: 0 1em; margin-bottom: 12px; }
+      .markdown-body hr { border: none; border-top: 1px solid var(--ctp-surface0); margin: 1.25em 0; }
+      .markdown-body img { max-width: 100%; border-radius: 1rem; }
+      .markdown-body table { width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid color-mix(in oklab, var(--ctp-surface1) 50%, transparent); border-radius: 1rem; overflow: hidden; margin-bottom: 1.25rem; font-size: 13px; }
+      .markdown-body [data-table] > table { margin-bottom: 0; }
+      .markdown-body thead { background-color: color-mix(in oklab, var(--ctp-mauve) 10%, transparent); }
+      .markdown-body tr:nth-child(2n) { background-color: color-mix(in oklab, var(--ctp-surface0) 30%, transparent); }
+      .markdown-body th { color: var(--ctp-mauve); font-weight: 600; border-bottom: 1px solid color-mix(in oklab, var(--ctp-surface1) 50%, transparent); border-right: 1px solid color-mix(in oklab, var(--ctp-surface0) 50%, transparent); padding: 8px 14px; text-align: left; }
+      .markdown-body td { border-bottom: 1px solid color-mix(in oklab, var(--ctp-surface0) 30%, transparent); border-right: 1px solid color-mix(in oklab, var(--ctp-surface0) 30%, transparent); padding: 8px 14px; text-align: left; }
+      .markdown-body th:last-child, .markdown-body td:last-child { border-right: none; }
+      .markdown-body tr:last-child td { border-bottom: none; }
+
+      .markdown-compact { font-size: 13px; line-height: 1.55; }
+      .markdown-compact h1, .markdown-compact h2, .markdown-compact h3 { font-size: 1em; margin-top: 6px; margin-bottom: 4px; padding-bottom: 0; border-bottom: none; }
+      .markdown-compact p, .markdown-compact ul, .markdown-compact ol, .markdown-compact pre { margin-bottom: 6px; }
+      .markdown-compact pre { padding: 0.55rem 0.75rem; border-radius: 0.75rem; }
+      .markdown-compact pre code { font-size: 0.75rem; line-height: 1.5; }
+      .markdown-compact .callout { padding: 0.55rem 0.7rem; border-radius: 0.75rem; margin-bottom: 6px; font-size: 12px; }
+
+      .hljs { color: var(--ctp-text); background: transparent; }
+      .hljs-keyword, .hljs-selector-tag, .hljs-doctag { color: var(--ctp-mauve); }
+      .hljs-string, .hljs-regexp, .hljs-addition { color: var(--ctp-green); }
+      .hljs-number, .hljs-literal, .hljs-meta { color: var(--ctp-peach); }
+      .hljs-comment, .hljs-quote { color: var(--ctp-overlay2); font-style: italic; }
+      .hljs-title, .hljs-section, .hljs-title.function_ { color: var(--ctp-blue); }
+      .hljs-type, .hljs-title.class_, .hljs-class .hljs-title { color: var(--ctp-yellow); }
+      .hljs-attr, .hljs-attribute, .hljs-property, .hljs-name, .hljs-selector-class, .hljs-selector-id { color: var(--ctp-blue); }
+      .hljs-built_in, .hljs-deletion { color: var(--ctp-red); }
+      .hljs-params, .hljs-variable, .hljs-template-variable { color: var(--ctp-maroon); }
+      .hljs-symbol, .hljs-bullet, .hljs-link { color: var(--ctp-teal); }
+      .hljs-operator, .hljs-punctuation { color: var(--ctp-sky); }
+      .hljs-emphasis { font-style: italic; }
+      .hljs-strong { font-weight: 600; }
+
+      .callout { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.85rem; border-radius: 1rem; margin-bottom: 0.75rem; background-color: color-mix(in oklab, var(--ctp-surface0) 20%, transparent); }
+      .callout-icon { display: inline-flex; flex-shrink: 0; padding-top: 0.25em; }
+      .callout-icon svg { width: 1em; height: 1em; }
+      .callout-content { flex: 1; min-width: 0; }
+      .callout-content p { margin: 0; }
+      .callout.tip { background-color: color-mix(in oklab, var(--ctp-green) 10%, transparent); } .callout.tip .callout-icon { color: var(--ctp-green); }
+      .callout.info { background-color: color-mix(in oklab, var(--ctp-blue) 10%, transparent); } .callout.info .callout-icon { color: var(--ctp-blue); }
+      .callout.danger { background-color: color-mix(in oklab, var(--ctp-red) 10%, transparent); } .callout.danger .callout-icon { color: var(--ctp-red); }
+      .callout.warning { background-color: color-mix(in oklab, var(--ctp-peach) 10%, transparent); } .callout.warning .callout-icon { color: var(--ctp-peach); }
+      .callout.note { background-color: color-mix(in oklab, var(--ctp-mauve) 10%, transparent); } .callout.note .callout-icon { color: var(--ctp-mauve); }
+
+      .mermaid { background-color: var(--ctp-base); padding: 1rem; border-radius: 1rem; margin: 1rem 0; overflow-x: auto; }
+      .mermaid > svg { margin-inline: auto; }
+      .mermaid:not([data-processed]) { color: transparent; min-height: 6rem; }
+    </style>
+</head>
+<body class="bg-crust text-subtext0 h-dvh overflow-hidden flex flex-col font-sans antialiased accent-mauve [-webkit-tap-highlight-color:transparent]">
+    <header class="shrink-0 flex items-center gap-2 px-3 pt-3 sm:gap-3 sm:px-4 sm:pt-4 lg:px-5 lg:pt-5">
+        <a href="#/dashboard" aria-label="Local Content Share" draggable="false" class="flex shrink-0 items-center gap-2.5 font-display text-xl font-medium text-text">
+            <img src="/static/icons/logo.svg" alt="" draggable="false" class="size-10 sm:size-11">
+            <span class="max-sm:hidden">Local Content Share</span>
+        </a>
+        <nav id="nav" class="ml-auto flex gap-1 rounded-full bg-mantle p-1"></nav>
+    </header>
+
+    <main id="view" class="flex-1 min-h-0 px-3 py-3 sm:px-4 sm:py-4 lg:px-5 lg:py-5"></main>
+
+    <div id="layer-root"></div>
+
+    <script src="/static/js/icons.js"></script>
+    <script src="/static/ui.js"></script>
+    <script src="/static/app.js"></script>
+</body>
+</html>
