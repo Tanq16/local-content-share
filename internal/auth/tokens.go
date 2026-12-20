@@ -19,6 +19,8 @@ type tokenInfo struct {
 	Prefix  string    `json:"prefix"`
 	Name    string    `json:"name"`
 	Scope   string    `json:"scope"`
+	Owner   string    `json:"owner,omitempty"`
+	OwnerID string    `json:"owner_id,omitempty"`
 	Created time.Time `json:"created"`
 	Expires time.Time `json:"expires,omitzero"`
 }
@@ -49,8 +51,8 @@ func (a *Auth) bearer(value string) (Access, bool) {
 	return Access{User: *u, Token: &tok}, true
 }
 
-func (a *Auth) tokenView(t *Token) tokenInfo {
-	return tokenInfo{
+func (a *Auth) tokenViewLocked(t *Token, includeOwner bool) tokenInfo {
+	info := tokenInfo{
 		ID:      t.ID,
 		Prefix:  a.cfg.App + "_" + t.ID,
 		Name:    t.Name,
@@ -58,6 +60,13 @@ func (a *Auth) tokenView(t *Token) tokenInfo {
 		Created: t.Created,
 		Expires: t.Expires,
 	}
+	if includeOwner {
+		info.OwnerID = t.OwnerID
+		if u := a.users[t.OwnerID]; u != nil {
+			info.Owner = u.Username
+		}
+	}
+	return info
 }
 
 func (a *Auth) HandleListTokens(w http.ResponseWriter, r *http.Request, acc Access) {
@@ -65,7 +74,7 @@ func (a *Auth) HandleListTokens(w http.ResponseWriter, r *http.Request, acc Acce
 	out := make([]tokenInfo, 0, len(a.tokens))
 	for _, t := range a.tokens {
 		if t.OwnerID == acc.User.ID {
-			out = append(out, a.tokenView(t))
+			out = append(out, a.tokenViewLocked(t, false))
 		}
 	}
 	a.mu.Unlock()
@@ -77,6 +86,10 @@ func (a *Auth) HandleListTokens(w http.ResponseWriter, r *http.Request, acc Acce
 }
 
 func (a *Auth) HandleCreateToken(w http.ResponseWriter, r *http.Request, acc Access) {
+	if acc.User.Admin {
+		respond.Error(w, r, http.StatusForbidden, "Admin accounts cannot create agent tokens")
+		return
+	}
 	var in struct {
 		Name  string `json:"name"`
 		Days  int    `json:"days"`
@@ -139,7 +152,7 @@ func (a *Auth) HandleCreateToken(w http.ResponseWriter, r *http.Request, acc Acc
 		return
 	}
 	a.tokens = next
-	view := a.tokenView(t)
+	view := a.tokenViewLocked(t, false)
 	a.mu.Unlock()
 
 	a.event(r, "token.created", acc.User.Username, name)
@@ -175,5 +188,49 @@ func (a *Auth) HandleRevokeToken(w http.ResponseWriter, r *http.Request, acc Acc
 	a.mu.Unlock()
 
 	a.event(r, "token.revoked", acc.User.Username, name)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *Auth) HandleAdminListTokens(w http.ResponseWriter, r *http.Request, _ Access) {
+	a.mu.Lock()
+	out := make([]tokenInfo, 0, len(a.tokens))
+	for _, t := range a.tokens {
+		out = append(out, a.tokenViewLocked(t, true))
+	}
+	a.mu.Unlock()
+
+	slices.SortFunc(out, func(x, y tokenInfo) int {
+		return y.Created.Compare(x.Created)
+	})
+	respond.JSON(w, r, http.StatusOK, out)
+}
+
+func (a *Auth) HandleAdminRevokeToken(w http.ResponseWriter, r *http.Request, _ Access) {
+	id := r.PathValue("id")
+	a.mu.Lock()
+	t := a.tokens[id]
+	if t == nil {
+		a.mu.Unlock()
+		respond.Error(w, r, http.StatusNotFound, "Token not found")
+		return
+	}
+	name := t.Name
+	owner := ""
+	if u := a.users[t.OwnerID]; u != nil {
+		owner = u.Username
+	}
+	next := maps.Clone(a.tokens)
+	delete(next, id)
+	if err := storage.WriteJSON(a.cfg.Dir, "tokens.json", next); err != nil {
+		a.mu.Unlock()
+		slog.Error("failed saving tokens on admin revoke", "err", err)
+		respond.Error(w, r, http.StatusInternalServerError, "The token could not be revoked")
+		return
+	}
+	a.tokens = next
+	a.closers.close("tok:" + id)
+	a.mu.Unlock()
+
+	a.event(r, "token.revoked", owner, name)
 	w.WriteHeader(http.StatusNoContent)
 }

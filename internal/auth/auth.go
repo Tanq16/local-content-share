@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -23,6 +24,7 @@ import (
 const (
 	maxAuthBodyBytes = 4 << 10
 	maxEvents        = 500
+	lockAt           = 10
 )
 
 var idEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
@@ -31,15 +33,22 @@ type Config struct {
 	App            string
 	Name           string
 	Dir            string
+	Multi          bool
+	DefaultSpace   string
 	TrustedProxies []netip.Prefix
+	OnSpaceDeleted func(id string)
 }
 
 type User struct {
-	ID           string `json:"id"`
-	Username     string `json:"username"`
-	PasswordHash string `json:"password_hash"`
-	TOTPSecret   string `json:"totp_secret,omitempty"`
-	TOTPLastStep int64  `json:"totp_last_step,omitzero"`
+	ID                 string `json:"id"`
+	Username           string `json:"username"`
+	PasswordHash       string `json:"password_hash"`
+	Admin              bool   `json:"admin,omitzero"`
+	TOTPSecret         string `json:"totp_secret,omitempty"`
+	TOTPLastStep       int64  `json:"totp_last_step,omitzero"`
+	MustChangePassword bool   `json:"must_change_password,omitzero"`
+	FailedAttempts     int    `json:"failed_attempts,omitzero"`
+	Locked             bool   `json:"locked,omitzero"`
 }
 
 type Session struct {
@@ -58,12 +67,19 @@ type Token struct {
 	Expires time.Time `json:"expires,omitzero"`
 }
 
+type Space struct {
+	ID      string          `json:"id"`
+	Kind    string          `json:"kind"`
+	Members map[string]Perm `json:"members"`
+}
+
 type Auth struct {
 	cfg        Config
 	mu         sync.Mutex
 	users      map[string]*User
 	sessions   map[string]*Session
 	tokens     map[string]*Token
+	spaces     map[string]*Space
 	logins     map[string]*pendingLogin
 	setupToken string
 	dirty      bool
@@ -104,6 +120,7 @@ func New(cfg Config) (*Auth, error) {
 		users:     map[string]*User{},
 		sessions:  map[string]*Session{},
 		tokens:    map[string]*Token{},
+		spaces:    map[string]*Space{},
 		logins:    map[string]*pendingLogin{},
 		hashes:    make(chan struct{}, 2),
 		stopSweep: make(chan struct{}),
@@ -126,6 +143,29 @@ func New(cfg Config) (*Auth, error) {
 	if a.tokens == nil {
 		a.tokens = map[string]*Token{}
 	}
+	if cfg.Multi {
+		if _, err := storage.ReadJSON(cfg.Dir, "spaces.json", &a.spaces); err != nil {
+			return nil, err
+		}
+		if a.spaces == nil {
+			a.spaces = map[string]*Space{}
+		}
+		for _, sp := range a.spaces {
+			if sp.Members == nil {
+				sp.Members = map[string]Perm{}
+			}
+		}
+		if cfg.DefaultSpace != "" && a.spaces[cfg.DefaultSpace] == nil {
+			a.spaces[cfg.DefaultSpace] = &Space{
+				ID:      cfg.DefaultSpace,
+				Kind:    "shared",
+				Members: map[string]Perm{},
+			}
+			if err := storage.WriteJSON(cfg.Dir, "spaces.json", a.spaces); err != nil {
+				return nil, err
+			}
+		}
+	}
 	a.openSetup()
 	go a.sweepLoop()
 	return a, nil
@@ -137,10 +177,28 @@ func (a *Auth) Close() {
 	})
 }
 
+func (a *Auth) HasSpace(id string) bool {
+	a.mu.Lock()
+	_, ok := a.spaces[id]
+	a.mu.Unlock()
+	return ok
+}
+
+func (a *Auth) SpacePerm(spaceID, userID string) Perm {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if sp := a.spaces[spaceID]; sp != nil {
+		return sp.Members[userID]
+	}
+	return ""
+}
+
 func (a *Auth) openSetup() {
-	if len(a.users) > 0 {
-		a.setupToken = ""
-		return
+	for _, u := range a.users {
+		if u.Admin || !a.cfg.Multi {
+			a.setupToken = ""
+			return
+		}
 	}
 	if a.setupToken == "" {
 		a.setupToken = rand.Text()
@@ -157,12 +215,27 @@ func (a *Auth) saveLogged(name string) {
 		v = a.sessions
 	case "tokens.json":
 		v = a.tokens
+	case "spaces.json":
+		v = a.spaces
 	default:
 		return
 	}
 	if err := storage.WriteJSON(a.cfg.Dir, name, v); err != nil {
 		slog.Error("failed saving auth state", "file", name, "err", err)
 	}
+}
+
+func cloneSpaces(src map[string]*Space) map[string]*Space {
+	out := make(map[string]*Space, len(src))
+	for k, sp := range src {
+		cp := *sp
+		cp.Members = maps.Clone(sp.Members)
+		if cp.Members == nil {
+			cp.Members = map[string]Perm{}
+		}
+		out[k] = &cp
+	}
+	return out
 }
 
 func digest(value string) string {

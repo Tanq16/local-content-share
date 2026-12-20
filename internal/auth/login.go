@@ -37,10 +37,11 @@ var (
 )
 
 type pendingLogin struct {
-	userID  string
-	expires time.Time
-	code    bool
-	tries   int
+	userID   string
+	expires  time.Time
+	code     bool
+	password bool
+	tries    int
 }
 
 func hashPassword(pw string) string {
@@ -103,11 +104,39 @@ func (a *Auth) findByUsernameLocked(name string) *User {
 	return nil
 }
 
+func (a *Auth) failed(r *http.Request, id, name, detail string) {
+	a.mu.Lock()
+	u := a.users[id]
+	lockedNow := false
+	if u != nil && a.cfg.Multi && !u.Admin && !u.Locked {
+		u.FailedAttempts++
+		lockedNow = u.FailedAttempts >= lockAt
+		u.Locked = lockedNow
+		a.saveLogged("users.json")
+	}
+	a.mu.Unlock()
+	a.event(r, "login.failure", name, detail)
+	if lockedNow {
+		a.event(r, "account.locked", name, "")
+	}
+}
+
+func (a *Auth) finishLoginLocked(w http.ResponseWriter, u *User) error {
+	if u.FailedAttempts > 0 {
+		u.FailedAttempts = 0
+		a.saveLogged("users.json")
+	}
+	return a.startSessionLocked(w, u.ID)
+}
+
 func (a *Auth) HandleSetupStatus(w http.ResponseWriter, r *http.Request, _ Access) {
 	a.mu.Lock()
 	pending := a.setupToken != ""
 	a.mu.Unlock()
-	respond.JSON(w, r, http.StatusOK, map[string]bool{"pending": pending})
+	respond.JSON(w, r, http.StatusOK, map[string]any{
+		"pending": pending,
+		"multi":   a.cfg.Multi,
+	})
 }
 
 func (a *Auth) HandleSetup(w http.ResponseWriter, r *http.Request, _ Access) {
@@ -180,10 +209,15 @@ func (a *Auth) HandleSetup(w http.ResponseWriter, r *http.Request, _ Access) {
 		})
 		return
 	}
+	id := newID()
+	for a.users[id] != nil {
+		id = newID()
+	}
 	u := &User{
-		ID:           newID(),
+		ID:           id,
 		Username:     in.Username,
 		PasswordHash: hash,
+		Admin:        a.cfg.Multi,
 	}
 	nextUsers := maps.Clone(a.users)
 	nextUsers[u.ID] = u
@@ -242,13 +276,30 @@ func (a *Auth) HandleLogin(w http.ResponseWriter, r *http.Request, _ Access) {
 		if storedHash == "" {
 			detail = "unknown username"
 		}
-		a.event(r, "login.failure", in.Username, detail)
+		a.failed(r, userID, in.Username, detail)
 		respond.JSON(w, r, http.StatusUnauthorized, map[string]string{
 			"error": "Wrong username or password",
 			"field": "password",
 		})
 		return
 	}
+
+	a.mu.Lock()
+	cur := a.users[userID]
+	if cur == nil {
+		a.mu.Unlock()
+		respond.JSON(w, r, http.StatusUnauthorized, map[string]string{
+			"error": "Wrong username or password",
+			"field": "password",
+		})
+		return
+	}
+	if cur.Locked {
+		a.mu.Unlock()
+		respond.Error(w, r, http.StatusForbidden, "This account is locked. Ask the admin to reset your password.")
+		return
+	}
+	a.mu.Unlock()
 
 	if stale {
 		var fresh string
@@ -270,7 +321,7 @@ func (a *Auth) HandleLogin(w http.ResponseWriter, r *http.Request, _ Access) {
 	}
 
 	a.mu.Lock()
-	cur := a.users[userID]
+	cur = a.users[userID]
 	if cur == nil {
 		a.mu.Unlock()
 		respond.JSON(w, r, http.StatusUnauthorized, map[string]string{
@@ -279,20 +330,32 @@ func (a *Auth) HandleLogin(w http.ResponseWriter, r *http.Request, _ Access) {
 		})
 		return
 	}
-	if cur.TOTPSecret != "" {
+	if cur.Locked {
+		a.mu.Unlock()
+		respond.Error(w, r, http.StatusForbidden, "This account is locked. Ask the admin to reset your password.")
+		return
+	}
+	needCode := cur.TOTPSecret != ""
+	needPass := cur.MustChangePassword
+	if needCode || needPass {
 		raw := secret()
 		a.logins[digest(raw)] = &pendingLogin{
-			userID:  cur.ID,
-			expires: time.Now().Add(loginTTL),
-			code:    true,
+			userID:   cur.ID,
+			expires:  time.Now().Add(loginTTL),
+			code:     needCode,
+			password: needPass,
 		}
 		a.mu.Unlock()
 		a.cookie(w, "_login", raw, loginTTL)
-		respond.JSON(w, r, http.StatusOK, map[string]string{"next": "code"})
+		nextStep := "password"
+		if needCode {
+			nextStep = "code"
+		}
+		respond.JSON(w, r, http.StatusOK, map[string]string{"next": nextStep})
 		return
 	}
 	username := cur.Username
-	if err := a.startSessionLocked(w, cur.ID); err != nil {
+	if err := a.finishLoginLocked(w, cur); err != nil {
 		a.mu.Unlock()
 		slog.Error("failed saving session on login", "err", err)
 		respond.Error(w, r, http.StatusInternalServerError, "The sign-in could not be saved")
@@ -330,10 +393,14 @@ func (a *Auth) HandleLoginCode(w http.ResponseWriter, r *http.Request, _ Access)
 		return
 	}
 	u := a.users[p.userID]
-	if u == nil {
+	if u == nil || u.Locked {
 		delete(a.logins, hash)
 		a.mu.Unlock()
 		a.clearCookie(w, "_login")
+		if u != nil && u.Locked {
+			respond.Error(w, r, http.StatusForbidden, "This account is locked. Ask the admin to reset your password.")
+			return
+		}
 		respond.JSON(w, r, http.StatusUnauthorized, map[string]any{"error": "Sign in again", "restart": true})
 		return
 	}
@@ -344,12 +411,12 @@ func (a *Auth) HandleLoginCode(w http.ResponseWriter, r *http.Request, _ Access)
 		if restart {
 			delete(a.logins, hash)
 		}
-		name := u.Username
+		id, name := u.ID, u.Username
 		a.mu.Unlock()
 		if restart {
 			a.clearCookie(w, "_login")
 		}
-		a.event(r, "login.failure", name, "wrong code")
+		a.failed(r, id, name, "wrong code")
 		respond.JSON(w, r, http.StatusUnauthorized, map[string]any{
 			"error":   "That code didn't work",
 			"field":   "code",
@@ -369,9 +436,15 @@ func (a *Auth) HandleLoginCode(w http.ResponseWriter, r *http.Request, _ Access)
 		return
 	}
 	a.users = nextUsers
+	p.code = false
+	if p.password {
+		a.mu.Unlock()
+		respond.JSON(w, r, http.StatusOK, map[string]string{"next": "password"})
+		return
+	}
 	delete(a.logins, hash)
 	username := copyUser.Username
-	if err := a.startSessionLocked(w, copyUser.ID); err != nil {
+	if err := a.finishLoginLocked(w, &copyUser); err != nil {
 		a.mu.Unlock()
 		a.clearCookie(w, "_login")
 		slog.Error("failed saving session after code step", "err", err)
@@ -381,6 +454,96 @@ func (a *Auth) HandleLoginCode(w http.ResponseWriter, r *http.Request, _ Access)
 	a.mu.Unlock()
 
 	a.clearCookie(w, "_login")
+	a.event(r, "login.success", username, "")
+	respond.JSON(w, r, http.StatusOK, map[string]string{"next": "done"})
+}
+
+func (a *Auth) HandleLoginPassword(w http.ResponseWriter, r *http.Request, _ Access) {
+	var in struct {
+		Password string `json:"password"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	if utf8.RuneCountInString(in.Password) < minPasswordRune {
+		respond.JSON(w, r, http.StatusBadRequest, map[string]string{
+			"error": "Password must be at least 12 characters",
+			"field": "password",
+		})
+		return
+	}
+
+	c, err := r.Cookie(a.cfg.App + "_login")
+	if err != nil || c.Value == "" {
+		respond.JSON(w, r, http.StatusUnauthorized, map[string]any{"error": "Sign in again", "restart": true})
+		return
+	}
+	hash := digest(c.Value)
+
+	a.mu.Lock()
+	p := a.logins[hash]
+	if p == nil || time.Now().After(p.expires) || p.code || !p.password {
+		delete(a.logins, hash)
+		a.mu.Unlock()
+		a.clearCookie(w, "_login")
+		respond.JSON(w, r, http.StatusUnauthorized, map[string]any{"error": "Sign in again", "restart": true})
+		return
+	}
+	userID := p.userID
+	a.mu.Unlock()
+
+	var nextHash string
+	if err := a.hashed(r.Context(), func() { nextHash = hashPassword(in.Password) }); err != nil {
+		return
+	}
+
+	a.mu.Lock()
+	p = a.logins[hash]
+	if p == nil || time.Now().After(p.expires) || p.code || !p.password || p.userID != userID {
+		delete(a.logins, hash)
+		a.mu.Unlock()
+		a.clearCookie(w, "_login")
+		respond.JSON(w, r, http.StatusUnauthorized, map[string]any{"error": "Sign in again", "restart": true})
+		return
+	}
+	u := a.users[userID]
+	if u == nil || u.Locked {
+		delete(a.logins, hash)
+		a.mu.Unlock()
+		a.clearCookie(w, "_login")
+		if u != nil && u.Locked {
+			respond.Error(w, r, http.StatusForbidden, "This account is locked. Ask the admin to reset your password.")
+			return
+		}
+		respond.JSON(w, r, http.StatusUnauthorized, map[string]any{"error": "Sign in again", "restart": true})
+		return
+	}
+	copyUser := *u
+	copyUser.PasswordHash = nextHash
+	copyUser.MustChangePassword = false
+	copyUser.FailedAttempts = 0
+	nextUsers := maps.Clone(a.users)
+	nextUsers[copyUser.ID] = &copyUser
+	if err := storage.WriteJSON(a.cfg.Dir, "users.json", nextUsers); err != nil {
+		a.mu.Unlock()
+		slog.Error("failed saving forced password change", "err", err)
+		respond.Error(w, r, http.StatusInternalServerError, "The password could not be saved")
+		return
+	}
+	a.users = nextUsers
+	delete(a.logins, hash)
+	username := copyUser.Username
+	if err := a.startSessionLocked(w, copyUser.ID); err != nil {
+		a.mu.Unlock()
+		a.clearCookie(w, "_login")
+		slog.Error("failed saving session after password step", "err", err)
+		respond.Error(w, r, http.StatusInternalServerError, "The sign-in could not be saved")
+		return
+	}
+	a.mu.Unlock()
+
+	a.clearCookie(w, "_login")
+	a.event(r, "password.changed", username, "")
 	a.event(r, "login.success", username, "")
 	respond.JSON(w, r, http.StatusOK, map[string]string{"next": "done"})
 }
@@ -416,7 +579,7 @@ func (a *Auth) HandleChangePassword(w http.ResponseWriter, r *http.Request, acc 
 		return
 	}
 	if !ok {
-		a.event(r, "login.failure", acc.User.Username, "wrong current password")
+		a.failed(r, acc.User.ID, acc.User.Username, "wrong current password")
 		respond.JSON(w, r, http.StatusForbidden, map[string]string{
 			"error": "Wrong current password",
 			"field": "current",

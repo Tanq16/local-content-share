@@ -55,6 +55,8 @@ func main() {
 		App:            "lcs",
 		Name:           "Local Content Share",
 		Dir:            *configDir,
+		Multi:          true,
+		DefaultSpace:   "shared",
 		TrustedProxies: proxies,
 	})
 	if err != nil {

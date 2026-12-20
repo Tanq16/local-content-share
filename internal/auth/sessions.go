@@ -186,10 +186,16 @@ func logPanic() {
 }
 
 func (a *Auth) HandleMe(w http.ResponseWriter, r *http.Request, acc Access) {
+	var perm string
+	if a.cfg.DefaultSpace != "" && !acc.User.Admin {
+		perm = string(a.SpacePerm(a.cfg.DefaultSpace, acc.User.ID))
+	}
 	respond.JSON(w, r, http.StatusOK, map[string]any{
 		"id":       acc.User.ID,
 		"username": acc.User.Username,
+		"admin":    acc.User.Admin,
 		"totp":     acc.User.TOTPSecret != "",
+		"perm":     perm,
 	})
 }
 

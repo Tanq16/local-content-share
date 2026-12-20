@@ -158,7 +158,7 @@ func (a *Auth) HandleMFARemove(w http.ResponseWriter, r *http.Request, acc Acces
 		return
 	}
 	if !ok {
-		a.event(r, "login.failure", username, "wrong password")
+		a.failed(r, acc.User.ID, username, "wrong password")
 		respond.JSON(w, r, http.StatusForbidden, map[string]string{
 			"error": "Wrong password",
 			"field": "password",
