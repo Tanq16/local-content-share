@@ -20,10 +20,10 @@ ICONS := \
 	archive arrow-down-up bell-ring calendar check chevron-down chevron-left chevron-right chevrons-up-down \
 	circle-alert circle-check circle-help clock code copy download ellipsis external-link eye eye-off file \
 	file-archive file-check file-code file-down file-text file-x film folder folder-open git-branch globe \
-	image inbox info layout-dashboard library lightbulb link-2 list-filter list-todo loader-circle maximize \
-	minimize moon move-horizontal move-vertical octagon-alert paperclip pause pencil pin play plus refresh-cw \
-	rotate-cw search search-x settings-2 sheet square-check sticky-note sun trash-2 triangle-alert upload \
-	volume-2 volume-x x zoom-in zoom-out
+	image inbox info key-round layout-dashboard library lightbulb link-2 list-filter list-todo loader-circle \
+	log-out maximize minimize moon move-horizontal move-vertical octagon-alert paperclip pause pencil pin play \
+	plus refresh-cw rotate-cw search search-x settings-2 sheet shield-check shield-off square-check sticky-note \
+	sun trash-2 triangle-alert upload user-round volume-2 volume-x x zoom-in zoom-out
 
 STATIC_DIR := internal/server/static
 JS_DIR     := $(STATIC_DIR)/js

@@ -5,15 +5,16 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/tanq16/local-content-share/internal/auth"
 	"github.com/tanq16/local-content-share/internal/respond"
 	"github.com/tanq16/local-content-share/internal/tasks"
 )
 
-func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	respond.JSON(w, r, http.StatusOK, s.tasks.List())
 }
 
-func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	var body struct {
 		Text string `json:"text"`
 	}
@@ -34,7 +35,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, r, http.StatusCreated, task)
 }
 
-func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	var body struct {
 		Text *string `json:"text"`
@@ -60,7 +61,7 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, r, http.StatusOK, task)
 }
 
-func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	if err := s.tasks.Delete(id); err != nil {
 		if errors.Is(err, tasks.ErrNotFound) {
@@ -75,7 +76,7 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleClearDoneTasks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleClearDoneTasks(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	if err := s.tasks.ClearDone(); err != nil {
 		slog.Error("failed to clear completed tasks", "err", err)
 		respond.Error(w, r, http.StatusInternalServerError, "failed to clear tasks")

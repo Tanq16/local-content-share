@@ -12,15 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tanq16/local-content-share/internal/auth"
 	"github.com/tanq16/local-content-share/internal/drafts"
 	"github.com/tanq16/local-content-share/internal/respond"
 )
 
-func (s *Server) handleListDrafts(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListDrafts(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	respond.JSON(w, r, http.StatusOK, s.drafts.List())
 }
 
-func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType == "multipart/form-data" {
 		s.handleUploadDrafts(w, r)
@@ -151,7 +152,7 @@ func (s *Server) handleUploadDrafts(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, r, http.StatusCreated, created)
 }
 
-func (s *Server) handleUpdateDraft(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateDraft(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	var body struct {
 		Title     *string        `json:"title"`
@@ -201,7 +202,7 @@ func (s *Server) handleUpdateDraft(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, r, http.StatusOK, updated)
 }
 
-func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	if err := s.drafts.Delete(id); err != nil {
 		if errors.Is(err, drafts.ErrNotFound) {
@@ -216,7 +217,7 @@ func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleBulkDeleteDrafts(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleBulkDeleteDrafts(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	var body struct {
 		IDs []string `json:"ids"`
 	}
@@ -235,7 +236,7 @@ func (s *Server) handleBulkDeleteDrafts(w http.ResponseWriter, r *http.Request) 
 	respond.JSON(w, r, http.StatusOK, map[string]int{"deleted": deleted})
 }
 
-func (s *Server) handleZIPDrafts(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleZIPDrafts(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	var body struct {
 		IDs []string `json:"ids"`
 	}
@@ -269,11 +270,11 @@ func (t *trackingWriter) Write(p []byte) (int, error) {
 	return t.w.Write(p)
 }
 
-func (s *Server) handleExportDrafts(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleExportDrafts(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	respond.JSON(w, r, http.StatusOK, map[string]any{"drafts": s.drafts.ExportSnippets()})
 }
 
-func (s *Server) handleImportDrafts(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleImportDrafts(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	var raw jsontext.Value
 	if !decodeJSON(w, r, maxImportJSONBytes, &raw) {
 		return
@@ -309,7 +310,7 @@ func (s *Server) handleImportDrafts(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, r, http.StatusOK, map[string]int{"imported": count})
 }
 
-func (s *Server) handleServeFile(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleServeFile(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	f, d, err := s.drafts.OpenBlob(id)
 	if err != nil {
@@ -338,7 +339,7 @@ func (s *Server) handleServeFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, filename, d.UpdatedAt, f)
 }
 
-func (s *Server) handleDownloadDraft(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDownloadDraft(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	d, ok := s.drafts.Get(id)
 	if !ok {

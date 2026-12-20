@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tanq16/local-content-share/internal/auth"
 	"github.com/tanq16/local-content-share/internal/respond"
 )
 
@@ -47,7 +48,7 @@ func loadAssets(fsys fs.FS) (map[string]func() (*asset, error), error) {
 	return assets, err
 }
 
-func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	name := strings.TrimPrefix(r.URL.Path, "/static/")
 	load, ok := s.assets[name]
 	if !ok {

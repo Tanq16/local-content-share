@@ -9,15 +9,16 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/tanq16/local-content-share/internal/auth"
 	"github.com/tanq16/local-content-share/internal/links"
 	"github.com/tanq16/local-content-share/internal/respond"
 )
 
-func (s *Server) handleListLinks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListLinks(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	respond.JSON(w, r, http.StatusOK, s.links.List())
 }
 
-func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	var body links.Input
 	if !decodeJSON(w, r, maxSmallJSONBytes, &body) {
 		return
@@ -36,7 +37,7 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, r, http.StatusCreated, item)
 }
 
-func (s *Server) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateLink(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	var body links.Input
 	if !decodeJSON(w, r, maxSmallJSONBytes, &body) {
@@ -59,7 +60,7 @@ func (s *Server) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, r, http.StatusOK, item)
 }
 
-func (s *Server) handleDeleteLink(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeleteLink(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	if err := s.links.Delete(id); err != nil {
 		if errors.Is(err, links.ErrNotFound) {
@@ -74,7 +75,7 @@ func (s *Server) handleDeleteLink(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleCheckLink(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCheckLink(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	id := r.PathValue("id")
 	item, ok := s.links.Get(id)
 	if !ok {
@@ -98,11 +99,11 @@ func (s *Server) handleCheckLink(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, r, http.StatusOK, updated)
 }
 
-func (s *Server) handleExportLinks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleExportLinks(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	respond.JSON(w, r, http.StatusOK, map[string]any{"links": s.links.List()})
 }
 
-func (s *Server) handleImportLinks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleImportLinks(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	var raw jsontext.Value
 	if !decodeJSON(w, r, maxImportJSONBytes, &raw) {
 		return

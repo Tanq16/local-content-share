@@ -8,10 +8,7 @@
 
 ---
 
-Local Content Share is a self-hosted web app for sharing snippets, files, quick tasks, and organized links across devices on a local network. It embeds all frontend assets in one Go binary so it works offline without third-party CDNs. It is built for trusted homelab networks, not as a multi-user cloud drive.
-
-> [!NOTE]
-> Local Content Share includes no authentication. Deploy it inside a private LAN or Tailscale network, or place an authenticating reverse proxy in front of it.
+Local Content Share is a self-hosted web app for sharing snippets, files, quick tasks, and organized links across your devices. It embeds all frontend assets in one Go binary so it works offline without third-party CDNs. It is built as a single-user personal hub, not as a multi-user cloud drive.
 
 ## Features
 
@@ -20,6 +17,7 @@ Local Content Share is a self-hosted web app for sharing snippets, files, quick 
 - **Bulk operations and expiry**: Pin cards to the top, sort and filter by type, set preset or custom UTC expirations, and bulk-download selected items as a ZIP archive.
 - **Quick Tasks**: Track short checklists in the Dashboard sidebar with one-click completion and clear-done actions.
 - **Resources**: Organize links into nested slash-separated paths with fuzzy path autocomplete, live search, and on-demand server-side health checks.
+- **Authentication and agent tokens**: Protects all data behind single-user cookie sessions, optional TOTP two-factor authentication, a sign-in activity log, and scoped (`all` or `read`) Bearer tokens for scripts and agents.
 - **Live sync and backup**: Server-Sent Events keep open browsers in sync automatically, and Settings supports JSON export and import for both snippets and resources.
 - **Self-contained PWA**: Ships dark (Catppuccin Mocha) and light themes, custom cursor and caret controls, and fully embedded fonts, icons, and libraries.
 
@@ -38,9 +36,13 @@ docker run -d --name local-content-share \
   tanq16/local-content-share:latest
 ```
 
-On Linux, add `--user "$(id -u):$(id -g)"` so files in the mounted folders stay owned by your user.
+Read the first-run setup token from the container log and enter it at `http://localhost:8080`:
 
-Available at `http://localhost:8080`. The same setup as a compose file:
+```bash
+docker logs local-content-share
+```
+
+On Linux, add `--user "$(id -u):$(id -g)"` so files in the mounted folders stay owned by your user. The same setup as a compose file:
 
 ```yaml
 services:
@@ -83,9 +85,10 @@ make build
 
 | Flag | Default | Description |
 |---|---|---|
-| `-config` | `~/.config/local-content-share` | Directory holding `settings.json` (Docker sets `/config`) |
+| `-config` | `~/.config/local-content-share` | Directory holding `settings.json` and auth state (`users.json`, `sessions.json`, `tokens.json`; Docker sets `/config`) |
 | `-data` | `./data` | Directory holding `drafts.json`, `tasks.json`, `links.json`, and uploaded file blobs (Docker sets `/data`) |
 | `-listen` | `127.0.0.1:8080` | Address and port the HTTP server binds to (Docker sets `0.0.0.0:8080`) |
+| `-trusted-proxies` | `127.0.0.0/8,::1/128` | Comma-separated CIDR list of reverse proxies trusted to supply `X-Forwarded-For` for auth event logging |
 | `-debug` | `false` | Emit debug-level logs to stderr |
 
 ### Configuration
@@ -96,6 +99,10 @@ make build
 |---|---|---|
 | `defaultExpiry` | `"never"` | Default expiration preset for new snippets, uploads, and shared items (`"1h"`, `"4h"`, `"1d"`, `"1w"`, `"1m"`, or `"never"`) |
 
+### Agent tokens and API access
+
+Create a Bearer token in **Settings > Agent tokens** (`lcs_<id>_<secret>`) and pass it in `Authorization: Bearer <token>`. Tokens with `all` access can call every data endpoint (`/api/drafts`, `/api/tasks`, `/api/links`, `/api/settings`, `/api/events`, `/files/{id}`, `/download/{id}`). Tokens with `read` access are limited to read-only routes (including `POST /api/drafts/zip`) and receive `403` on writes. Tokens never reach `/api/auth/*` account management routes.
+
 ### Shortcuts
 
 - `/` focuses search on Dashboard or Resources.
@@ -105,7 +112,9 @@ make build
 
 ## Notes
 
-- **Storage layout**: `settings.json` is stored in `-config`, while `drafts.json`, `tasks.json`, `links.json`, and uploaded file blobs (`blobs/<id>.blob`, with original filenames kept in metadata) are stored atomically in `-data`.
+- **Storage layout**: `settings.json`, `users.json`, `sessions.json`, and `tokens.json` are stored at `0600` in `-config`, while `drafts.json`, `tasks.json`, `links.json`, and uploaded file blobs (`blobs/<id>.blob`, with original filenames kept in metadata) are stored atomically in `-data`.
+- **Session cookies and HTTPS**: Session cookies are `Secure`, `HttpOnly`, and `SameSite=Lax`. They work on `http://localhost` and behind an HTTPS reverse proxy, expire after 24 hours idle or 7 days total, and do not log in over plain HTTP on a non-localhost LAN IP.
+- **Account recovery**: If you forget your password, remove your entry from `users.json` in `-config` and restart the server to generate a new setup token while keeping all stored data intact.
 - **Expiration behavior**: Expirations are stored in UTC and displayed in each browser's local timezone. Items past their expiration move behind a collapsed divider on the Dashboard until extended or deleted.
 - **Reverse proxies**: Disable proxy request and response buffering and raise the maximum body size (such as `client_max_body_size 1G; proxy_buffering off; proxy_request_buffering off;` in Nginx) so SSE updates and large file uploads stream without delay.
 - **Upload limits**: Multipart uploads stream directly to disk with a 1 GiB per-request limit.

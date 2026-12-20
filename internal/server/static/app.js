@@ -113,16 +113,26 @@ async function api(url, opts = {}) {
         if (scope) lastLocalWrite[scope] = Date.now();
     }
     const res = await fetch(url, opts);
+    if (res.status === 401 && !url.startsWith('/api/auth/login')) {
+        app.signedOut();
+        throw Object.assign(new Error('signed out'), { status: 401, signedOut: true });
+    }
     if (!res.ok) {
         const raw = (await res.text()).trim();
         let msg = raw;
         let field = '';
+        let restart = false;
         try {
             const parsed = JSON.parse(raw);
             msg = parsed.error || raw;
             field = parsed.field || '';
+            restart = Boolean(parsed.restart);
         } catch {}
-        throw Object.assign(new Error(msg || `Request failed (${res.status})`), field ? { field } : {});
+        throw Object.assign(new Error(msg || `Request failed (${res.status})`), {
+            status: res.status,
+            ...(field ? { field } : {}),
+            ...(restart ? { restart } : {}),
+        });
     }
     if (res.status === 204) return null;
     return res.json();
@@ -805,6 +815,11 @@ const openImageGallery = (images, startIdx) => {
 };
 
 const state = {
+    me: null,
+    loginErr: '',
+    tokens: [],
+    authLog: [],
+
     drafts: [],
     draftsStatus: 'loading',
     draftsError: '',
@@ -859,7 +874,7 @@ const pickExpiryDate = (iso) => new Promise((resolve) => {
 
 const shortDate = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-const pageHead = (title) => `<h1 class="mb-3 font-display text-2xl text-text ${pages[app.current].nav ? 'sm:hidden' : ''}">${title}</h1>`;
+const pageHead = (title, bar = '') => `<h1 class="mb-3 font-display text-2xl text-text ${pages[app.current].nav ? 'sm:hidden' : ''}">${title}</h1>${bar ? `<div data-bar class="mb-5 flex flex-wrap items-center gap-3">${bar}</div>` : ''}`;
 
 const expiryControlHtml = (prefix, { preset = 'never', customDate = '', customTime = '' } = {}) => {
     const defDate = customDate || ui.ymd(new Date(Date.now() + 86400e3));
@@ -973,6 +988,10 @@ const openDraftPreview = (draft) => {
             });
             fetch(`/download/${encodeURIComponent(draft.id)}`, { signal: abort.signal })
                 .then(async (res) => {
+                    if (res.status === 401) {
+                        app.signedOut();
+                        throw Object.assign(new Error('signed out'), { signedOut: true });
+                    }
                     if (!res.ok) throw new Error(`Failed to load file (${res.status})`);
                     return res.text();
                 })
@@ -1380,7 +1399,384 @@ const columnCountFor = (width) => {
     return 1;
 };
 
+const authCard = (title, body) => `<div data-scroll="lane" class="-mr-3.5 grid h-full overflow-y-auto">
+    <section class="${ui.cls.panel} m-auto flex w-full max-w-sm flex-col gap-5 p-6 sm:p-8">
+        <div class="flex items-center gap-3"><img src="/static/icons/logo.svg" alt="" draggable="false" class="size-11"><span class="font-display text-xl font-medium text-text">Local Content Share</span></div>
+        ${title ? `<h1 class="font-display text-2xl text-text">${ui.esc(title)}</h1>` : ''}
+        ${body}
+    </section>
+</div>`;
+
+const setSubmitBusy = (btn, busy, idleText, busyText) => {
+    if (!btn) return;
+    btn.disabled = busy;
+    btn.innerHTML = busy
+        ? `<i data-icon="loader-circle" class="size-4 shrink-0 animate-spin"></i><span>${ui.esc(busyText)}</span>`
+        : `<span>${ui.esc(idleText)}</span>`;
+    ui.icons(btn);
+    ui.cursor.busy(busy);
+};
+
+const showFormError = (form, err) => {
+    const input = err.field && form.querySelector(`[data-name="${CSS.escape(err.field)}"]`);
+    if (input) {
+        ui.invalid(input, err.message);
+        input.focus();
+        return;
+    }
+    form.querySelector('[data-form-error]')?.remove();
+    form.insertAdjacentHTML('afterbegin', `<div data-form-error>${ui.banner({ tone: 'red', icon: 'circle-alert', body: ui.esc(err.message) })}</div>`);
+    ui.icons(form.firstElementChild);
+    ui.caret.request();
+};
+
+const openMFASetupModal = async (onDone) => {
+    let data;
+    ui.cursor.busy(true);
+    try {
+        data = await api('/api/auth/mfa', { method: 'POST' });
+    } catch (err) {
+        if (!err.signedOut) ui.toast(err.message, { kind: 'error' });
+        return;
+    } finally {
+        ui.cursor.busy(false);
+    }
+    const grouped = (data.secret.match(/.{1,4}/g) || [data.secret]).join(' ');
+    const m = ui.modal.open({
+        title: 'Set up two-factor auth',
+        icon: 'shield-check',
+        size: 'sm',
+        body: `<form id="mfa-enroll-form" novalidate class="flex flex-col gap-4 pt-1">
+            <p class="text-sm text-subtext0">Scan this code with your authenticator app, then enter the 6-digit code.</p>
+            <div data-qr class="light mx-auto size-52 shrink-0 rounded-3xl bg-crust p-1 text-text"></div>
+            <div class="${ui.cls.well} flex items-center gap-2 p-1 pl-4">
+                <code class="min-w-0 flex-1 font-mono text-sm break-all text-text select-all">${ui.esc(grouped)}</code>
+                ${ui.iconButton('copy', { tip: 'Copy secret', size: 'sm', attrs: 'data-copy-mfa' })}
+            </div>
+            ${ui.field('Authenticator code', ui.input({ name: 'code', mono: true, autocomplete: 'one-time-code', placeholder: '000000', attrs: 'inputmode="numeric" maxlength="6" autofocus' }))}
+        </form>`,
+        footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Enable', { variant: 'primary', type: 'submit', attrs: 'form="mfa-enroll-form"' })}`,
+    });
+    ui.qr.render(m.el.querySelector('[data-qr]'), data.uri);
+    m.el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-close]')) return m.close();
+        const cp = e.target.closest('[data-copy-mfa]');
+        if (cp) ui.copy(data.secret, cp);
+    });
+    m.el.addEventListener('input', (e) => {
+        if (e.target.getAttribute?.('aria-invalid') === 'true') ui.invalid(e.target);
+    });
+    m.el.querySelector('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        form.querySelector('[data-form-error]')?.remove();
+        const codeInput = form.querySelector('[data-name="code"]');
+        const code = codeInput.value.trim();
+        if (!/^\d{6}$/.test(code)) {
+            ui.invalid(codeInput, 'Enter the 6-digit code');
+            return codeInput.focus();
+        }
+        const go = m.el.querySelector('[type="submit"]');
+        setSubmitBusy(go, true, 'Enable', 'Enabling');
+        try {
+            await api('/api/auth/mfa', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ secret: data.secret, code }),
+            });
+            if (state.me) state.me.totp = true;
+            m.close();
+            ui.toast('Two-factor authentication enabled', { kind: 'success' });
+            onDone?.();
+        } catch (err) {
+            if (!err.signedOut) showFormError(form, err);
+        } finally {
+            setSubmitBusy(go, false, 'Enable', 'Enabling');
+        }
+    });
+};
+
+const openMFARemoveModal = (onDone) => {
+    const m = ui.modal.open({
+        title: 'Remove two-factor auth',
+        icon: 'shield-off',
+        tone: 'red',
+        size: 'sm',
+        body: `<form id="mfa-remove-form" novalidate class="flex flex-col gap-4 pt-1">
+            <p class="text-sm text-subtext0">Enter your current password to turn off two-factor authentication.</p>
+            ${ui.field('Current password', ui.input({ name: 'password', type: 'password', autocomplete: 'current-password', attrs: 'autofocus' }))}
+        </form>`,
+        footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Remove', { variant: 'danger', type: 'submit', attrs: 'form="mfa-remove-form"' })}`,
+    });
+    m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
+    m.el.addEventListener('input', (e) => {
+        if (e.target.getAttribute?.('aria-invalid') === 'true') ui.invalid(e.target);
+    });
+    m.el.querySelector('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        form.querySelector('[data-form-error]')?.remove();
+        const pwInput = form.querySelector('[data-name="password"]');
+        if (!pwInput.value) {
+            ui.invalid(pwInput, 'Enter your password');
+            return pwInput.focus();
+        }
+        const go = m.el.querySelector('[type="submit"]');
+        setSubmitBusy(go, true, 'Remove', 'Removing');
+        try {
+            await api('/api/auth/mfa', {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ password: pwInput.value }),
+            });
+            if (state.me) state.me.totp = false;
+            m.close();
+            ui.toast('Two-factor authentication removed', { kind: 'success' });
+            onDone?.();
+        } catch (err) {
+            if (!err.signedOut) showFormError(form, err);
+        } finally {
+            setSubmitBusy(go, false, 'Remove', 'Removing');
+        }
+    });
+};
+
+const openTokenRevealModal = (tok) => {
+    const m = ui.modal.open({
+        title: tok.name,
+        icon: 'key-round',
+        size: 'sm',
+        body: `<div class="flex flex-col gap-4 pt-1">
+            ${ui.banner({ tone: 'peach', icon: 'triangle-alert', body: "Copy it now. It won't be shown again." })}
+            <div class="${ui.cls.well} flex items-center gap-2 p-1 pl-4">
+                <code class="min-w-0 flex-1 font-mono text-sm break-all text-text select-all">${ui.esc(tok.token)}</code>
+                ${ui.iconButton('copy', { tip: 'Copy token', size: 'sm', attrs: 'data-copy-token' })}
+            </div>
+        </div>`,
+        footer: ui.button('Done', { variant: 'primary', attrs: 'data-close' }),
+    });
+    m.el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-close]')) return m.close();
+        const cp = e.target.closest('[data-copy-token]');
+        if (cp) ui.copy(tok.token, cp);
+    });
+};
+
+const openNewTokenModal = (onCreated) => {
+    const m = ui.modal.open({
+        title: 'New agent token',
+        icon: 'key-round',
+        size: 'sm',
+        body: `<form id="new-token-form" novalidate class="flex flex-col gap-4 pt-1">
+            ${ui.field('Name', ui.input({ name: 'name', placeholder: 'Backup script', attrs: 'autofocus' }))}
+            ${ui.field('Expiration', ui.segmented({
+                name: 'days',
+                value: '0',
+                full: true,
+                options: [
+                    { value: '0', label: 'Never' },
+                    { value: '30', label: '30 days' },
+                    { value: '90', label: '90 days' },
+                ],
+            }), { group: true })}
+            ${ui.field('Access', ui.segmented({
+                name: 'scope',
+                value: 'all',
+                full: true,
+                options: [
+                    { value: 'all', label: 'Read and write' },
+                    { value: 'read', label: 'Read only' },
+                ],
+            }), { group: true })}
+        </form>`,
+        footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Create token', { variant: 'primary', type: 'submit', attrs: 'form="new-token-form"' })}`,
+    });
+    m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
+    m.el.addEventListener('input', (e) => {
+        if (e.target.getAttribute?.('aria-invalid') === 'true') ui.invalid(e.target);
+    });
+    m.el.querySelector('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        form.querySelector('[data-form-error]')?.remove();
+        const nameInput = form.querySelector('[data-name="name"]');
+        const name = nameInput.value.trim();
+        if (!name) {
+            ui.invalid(nameInput, 'Name the token');
+            return nameInput.focus();
+        }
+        const days = Number(form.querySelector('[data-name="days"]').dataset.value || '0');
+        const scope = form.querySelector('[data-name="scope"]').dataset.value || 'all';
+        const go = m.el.querySelector('[type="submit"]');
+        setSubmitBusy(go, true, 'Create token', 'Creating');
+        try {
+            const created = await api('/api/auth/tokens', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, days, scope }),
+            });
+            m.close();
+            onCreated?.();
+            openTokenRevealModal(created);
+        } catch (err) {
+            if (!err.signedOut) showFormError(form, err);
+        } finally {
+            setSubmitBusy(go, false, 'Create token', 'Creating');
+        }
+    });
+};
+
+const fmtShortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const fmtEventTime = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+const eventTone = (name) => {
+    if (name.endsWith('.failure') || name.endsWith('.locked')) return 'red';
+    if (name.endsWith('.success') || name === 'setup.completed' || name === 'mfa.enrolled') return 'green';
+    return 'neutral';
+};
+
 const pages = {
+    setup: {
+        bare: true,
+
+        render() {
+            return authCard('Set up Local Content Share', `<form data-auth-form novalidate class="flex flex-col gap-4">
+                ${ui.field('Setup token', ui.input({ name: 'token', mono: true, placeholder: 'From the server log', attrs: 'autofocus' }))}
+                ${ui.field('Username', ui.input({ name: 'username', autocomplete: 'username', placeholder: 'alex' }))}
+                ${ui.field('Password', ui.input({ name: 'password', type: 'password', autocomplete: 'new-password' }), { hint: 'At least 12 characters' })}
+                ${ui.field('Confirm password', ui.input({ name: 'confirm', type: 'password', autocomplete: 'new-password' }))}
+                <div class="grid pt-1">${ui.button('Create account', { variant: 'primary', type: 'submit', attrs: 'data-submit' })}</div>
+            </form>`);
+        },
+
+        mount(el) {
+            const form = el.querySelector('[data-auth-form]');
+            form.addEventListener('input', (e) => {
+                if (e.target.getAttribute?.('aria-invalid') === 'true') ui.invalid(e.target);
+            });
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                form.querySelector('[data-form-error]')?.remove();
+                const tok = form.querySelector('[data-name="token"]');
+                const user = form.querySelector('[data-name="username"]');
+                const pw = form.querySelector('[data-name="password"]');
+                const conf = form.querySelector('[data-name="confirm"]');
+                if (!tok.value.trim()) { ui.invalid(tok, 'Enter the setup token'); return tok.focus(); }
+                if (!user.value.trim()) { ui.invalid(user, 'Enter a username'); return user.focus(); }
+                if ([...pw.value].length < 12) { ui.invalid(pw, 'Password must be at least 12 characters'); return pw.focus(); }
+                if (pw.value !== conf.value) { ui.invalid(conf, 'Passwords do not match'); return conf.focus(); }
+                const btn = form.querySelector('[data-submit]');
+                setSubmitBusy(btn, true, 'Create account', 'Creating account');
+                try {
+                    await api('/api/auth/setup', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ token: tok.value.trim(), username: user.value.trim(), password: pw.value }),
+                    });
+                    await app.enterApp();
+                } catch (err) {
+                    if (!err.signedOut) showFormError(form, err);
+                } finally {
+                    setSubmitBusy(btn, false, 'Create account', 'Creating account');
+                }
+            });
+        },
+    },
+
+    login: {
+        bare: true,
+
+        render() {
+            return authCard('', `<form data-auth-form novalidate class="flex flex-col gap-4">
+                ${ui.field('Username', ui.input({ name: 'username', autocomplete: 'username', attrs: 'autofocus' }))}
+                ${ui.field('Password', ui.input({ name: 'password', type: 'password', autocomplete: 'current-password' }))}
+                <div class="grid pt-1">${ui.button('Sign in', { variant: 'primary', type: 'submit', attrs: 'data-submit' })}</div>
+            </form>`);
+        },
+
+        mount(el) {
+            const form = el.querySelector('[data-auth-form]');
+            const user = form.querySelector('[data-name="username"]');
+            const pw = form.querySelector('[data-name="password"]');
+            if (state.loginErr) {
+                ui.invalid(pw, state.loginErr);
+                state.loginErr = '';
+            }
+            form.addEventListener('input', (e) => {
+                if (e.target.getAttribute?.('aria-invalid') === 'true') ui.invalid(e.target);
+            });
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                form.querySelector('[data-form-error]')?.remove();
+                if (!user.value.trim()) { ui.invalid(user, 'Enter your username'); return user.focus(); }
+                if (!pw.value) { ui.invalid(pw, 'Enter your password'); return pw.focus(); }
+                const btn = form.querySelector('[data-submit]');
+                setSubmitBusy(btn, true, 'Sign in', 'Signing in');
+                try {
+                    const res = await api('/api/auth/login', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ username: user.value.trim(), password: pw.value }),
+                    });
+                    if (res.next === 'code') {
+                        location.hash = '#/login-code';
+                    } else {
+                        await app.enterApp();
+                    }
+                } catch (err) {
+                    showFormError(form, err);
+                } finally {
+                    setSubmitBusy(btn, false, 'Sign in', 'Signing in');
+                }
+            });
+        },
+    },
+
+    'login-code': {
+        bare: true,
+
+        render() {
+            return authCard('Enter your code', `<form data-auth-form novalidate class="flex flex-col gap-4">
+                ${ui.field('Authenticator code', ui.input({ name: 'code', mono: true, autocomplete: 'one-time-code', placeholder: '000000', attrs: 'inputmode="numeric" maxlength="6" autofocus' }))}
+                <div class="grid pt-1">${ui.button('Verify', { variant: 'primary', type: 'submit', attrs: 'data-submit' })}</div>
+                <div class="flex justify-center">${ui.button('Use a different account', { variant: 'ghost', size: 'sm', action: 'auth-back-login' })}</div>
+            </form>`);
+        },
+
+        mount(el) {
+            const form = el.querySelector('[data-auth-form]');
+            const codeInput = form.querySelector('[data-name="code"]');
+            form.addEventListener('input', (e) => {
+                if (e.target.getAttribute?.('aria-invalid') === 'true') ui.invalid(e.target);
+            });
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                form.querySelector('[data-form-error]')?.remove();
+                const code = codeInput.value.trim();
+                if (!/^\d{6}$/.test(code)) { ui.invalid(codeInput, 'Enter the 6-digit code'); return codeInput.focus(); }
+                const btn = form.querySelector('[data-submit]');
+                setSubmitBusy(btn, true, 'Verify', 'Verifying');
+                try {
+                    await api('/api/auth/login/code', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ code }),
+                    });
+                    await app.enterApp();
+                } catch (err) {
+                    if (err.restart) {
+                        state.loginErr = err.message;
+                        location.hash = '#/login';
+                        return;
+                    }
+                    showFormError(form, err);
+                } finally {
+                    setSubmitBusy(btn, false, 'Verify', 'Verifying');
+                }
+            });
+        },
+    },
+
     dashboard: {
         nav: ['Dashboard', 'layout-dashboard'],
         away: null,
@@ -2404,11 +2800,13 @@ const pages = {
 
     settings: {
         nav: ['Settings', 'settings-2'],
+        root: null,
 
         render() {
             const row = (label, control, hint = '') => `<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2"><div class="min-w-0"><p class="text-sm text-text">${label}</p>${hint}</div>${control}</div>`;
             const transfer = (name) => `<div class="flex gap-2">${ui.button('Export', { icon: 'download', size: 'sm', action: `export-${name}` })}${ui.fileButton({ name: `import-${name}`, label: 'Import', icon: 'upload', accept: '.json', size: 'sm' })}</div>`;
-            const panel = (title, body) => `<section class="${ui.cls.panel} flex min-w-0 flex-col gap-2 p-5"><h2 class="font-display text-[16px] font-medium text-text">${title}</h2><div class="flex flex-col">${body}</div></section>`;
+            const panel = (title, body, { span = '', headRight = '' } = {}) => `<section class="${ui.cls.panel} flex min-w-0 flex-col gap-3 p-5 ${span}"><header class="flex items-center gap-2"><h2 class="font-display text-[16px] font-medium text-text">${title}</h2>${headRight ? `<span class="ml-auto flex items-center gap-2">${headRight}</span>` : ''}</header><div class="flex flex-col">${body}</div></section>`;
+            const bar = `<span class="flex items-center gap-2 text-sm text-overlay1"><i data-icon="user-round" class="size-4"></i><span class="font-mono text-text">${ui.esc(state.me?.username || '')}</span></span><span class="ml-auto">${ui.button('Sign out', { icon: 'log-out', variant: 'ghost', action: 'sign-out' })}</span>`;
             const panels = [
                 panel('Preferences', `
                     ${row('Theme', ui.segmented({ name: 'set-theme', value: ui.theme.light() ? 'light' : 'dark', options: [{ value: 'dark', label: 'Dark', icon: 'moon' }, { value: 'light', label: 'Light', icon: 'sun' }] }))}
@@ -2417,17 +2815,138 @@ const pages = {
                 panel('Backup', `
                     ${row('Snippets & files', transfer('drafts'), '<p data-count="drafts" class="text-xs text-overlay1 tabular-nums"></p>')}
                     ${row('Resources', transfer('links'), '<p data-count="links" class="text-xs text-overlay1 tabular-nums"></p>')}`),
+                panel('Password', `<form data-password-form novalidate class="flex flex-col gap-3">
+                    ${ui.field('Current password', ui.input({ name: 'current', type: 'password', autocomplete: 'current-password' }))}
+                    ${ui.field('New password', ui.input({ name: 'password', type: 'password', autocomplete: 'new-password' }), { hint: 'At least 12 characters. Signs out your other devices.' })}
+                    ${ui.field('Confirm password', ui.input({ name: 'confirm', type: 'password', autocomplete: 'new-password' }))}
+                    <div class="flex justify-end pt-1">${ui.button('Update password', { variant: 'secondary', type: 'submit', attrs: 'data-submit' })}</div>
+                </form>`),
+                panel('Two-factor', `<div data-mfa-box class="flex flex-col gap-3"></div>`),
+                panel('Agent tokens', `<div data-tokens-box class="flex flex-col gap-1"></div>`, {
+                    span: 'lg:col-span-2',
+                    headRight: ui.button('New token', { icon: 'plus', variant: 'primary', size: 'sm', action: 'token-new' }),
+                }),
+                panel('Sign-in activity', `<div data-activity-box class="flex flex-col"></div>`, {
+                    span: 'lg:col-span-2',
+                }),
             ];
-            return `<div data-scroll="lane" class="-mr-3.5 h-full overflow-y-auto">${pageHead('Settings')}<div class="grid items-start gap-4 lg:grid-cols-2">${panels.join('')}</div></div>`;
+            return `<div data-scroll="lane" class="-mr-3.5 h-full overflow-y-auto">${pageHead('Settings', bar)}<div class="grid items-start gap-4 lg:grid-cols-2">${panels.join('')}</div></div>`;
+        },
+
+        drawMFA() {
+            const box = pages.settings.root?.querySelector('[data-mfa-box]');
+            if (!box) return;
+            const on = Boolean(state.me?.totp);
+            box.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-4 py-1">
+                <div class="flex items-center gap-2.5">
+                    ${ui.chip(on ? 'On' : 'Off', { tone: on ? 'green' : 'neutral' })}
+                    <span class="text-sm text-subtext0">${on ? 'Authenticator app required at sign-in.' : 'Require a 6-digit code at sign-in.'}</span>
+                </div>
+                ${on
+                    ? ui.button('Remove', { icon: 'shield-off', variant: 'danger', size: 'sm', action: 'mfa-remove' })
+                    : ui.button('Set up', { icon: 'shield-check', size: 'sm', action: 'mfa-setup' })}
+            </div>`;
+            ui.icons(box);
+        },
+
+        drawTokens() {
+            const box = pages.settings.root?.querySelector('[data-tokens-box]');
+            if (!box) return;
+            if (!state.tokens.length) {
+                box.innerHTML = ui.empty({ icon: 'key-round', title: 'No agent tokens', hint: 'Create a bearer token for scripts or agents.', fill: false });
+                ui.icons(box);
+                return;
+            }
+            box.innerHTML = `<ul class="flex flex-col gap-1">${state.tokens.map((t) => {
+                const exp = t.expires ? (new Date(t.expires).getTime() <= Date.now()
+                    ? ui.chip('Expired', { tone: 'red' })
+                    : ui.chip(`Expires ${fmtShortDate(t.expires)}`)) : ui.chip('Never');
+                return `<li class="flex flex-wrap items-center gap-x-3 gap-y-2 ${ui.cls.row} px-3 py-2.5">
+                    <div class="min-w-0 flex-1">
+                        <p class="truncate text-sm font-medium text-text">${ui.esc(t.name)}</p>
+                        <p class="flex flex-wrap items-center gap-x-2 text-xs text-overlay1"><span class="font-mono">${ui.esc(t.prefix)}</span><span>Created ${ui.esc(fmtShortDate(t.created))}</span></p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        ${t.scope === 'read' ? ui.chip('Read only', { tone: 'blue' }) : ''}
+                        ${exp}
+                    </div>
+                    ${ui.iconButton('trash-2', { tip: 'Revoke token', variant: 'danger', size: 'sm', action: 'token-revoke', attrs: `data-id="${ui.esc(t.id)}"` })}
+                </li>`;
+            }).join('')}</ul>`;
+            ui.icons(box);
+        },
+
+        drawActivity() {
+            const box = pages.settings.root?.querySelector('[data-activity-box]');
+            if (!box) return;
+            if (!state.authLog.length) {
+                box.innerHTML = ui.empty({ icon: 'info', title: 'No sign-in activity yet', fill: false });
+                ui.icons(box);
+                return;
+            }
+            box.innerHTML = `<div class="relative"><ul data-scroll="lane" class="flex max-h-72 flex-col gap-0.5 overflow-y-auto">${state.authLog.map((ev) => `<li class="flex flex-wrap items-center gap-x-3 gap-y-1 ${ui.cls.row} px-3 py-2">
+                ${ui.chip(ev.event, { tone: eventTone(ev.event), mono: true })}
+                <span class="font-mono text-xs text-subtext0">${ui.esc(ev.client_ip || '')}</span>
+                ${ev.detail ? `<span class="text-xs text-overlay1">${ui.esc(ev.detail)}</span>` : ''}
+                <span class="ml-auto text-xs text-overlay1 tabular-nums">${ui.esc(fmtEventTime(ev.time))}</span>
+            </li>`).join('')}</ul></div>`;
+            ui.icons(box);
+        },
+
+        async refreshAuth() {
+            try {
+                const [tokens, log] = await Promise.all([api('/api/auth/tokens'), api('/api/auth/log')]);
+                state.tokens = tokens;
+                state.authLog = log;
+                pages.settings.drawMFA();
+                pages.settings.drawTokens();
+                pages.settings.drawActivity();
+            } catch {}
+        },
+
+        leave() {
+            pages.settings.root = null;
         },
 
         async mount(el) {
+            pages.settings.root = el;
+            pages.settings.drawMFA();
             const counts = () => {
                 const live = state.drafts.filter((d) => !isExpired(d));
                 const bytes = live.filter((d) => d.kind === 'file').reduce((s, d) => s + (d.size || 0), 0);
                 el.querySelector('[data-count="drafts"]').textContent = `${live.length} items · ${fmtSize(bytes)}`;
                 el.querySelector('[data-count="links"]').textContent = `${state.links.length} links`;
             };
+            const pwForm = el.querySelector('[data-password-form]');
+            pwForm.addEventListener('input', (e) => {
+                if (e.target.getAttribute?.('aria-invalid') === 'true') ui.invalid(e.target);
+            });
+            pwForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                pwForm.querySelector('[data-form-error]')?.remove();
+                const cur = pwForm.querySelector('[data-name="current"]');
+                const next = pwForm.querySelector('[data-name="password"]');
+                const conf = pwForm.querySelector('[data-name="confirm"]');
+                if (!cur.value) { ui.invalid(cur, 'Enter your current password'); return cur.focus(); }
+                if ([...next.value].length < 12) { ui.invalid(next, 'Password must be at least 12 characters'); return next.focus(); }
+                if (next.value !== conf.value) { ui.invalid(conf, 'Passwords do not match'); return conf.focus(); }
+                const btn = pwForm.querySelector('[data-submit]');
+                setSubmitBusy(btn, true, 'Update password', 'Updating');
+                try {
+                    await api('/api/auth/password', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ current: cur.value, password: next.value }),
+                    });
+                    pwForm.reset();
+                    ui.toast('Password updated', { kind: 'success' });
+                    pages.settings.refreshAuth();
+                } catch (err) {
+                    if (!err.signedOut) showFormError(pwForm, err);
+                } finally {
+                    setSubmitBusy(btn, false, 'Update password', 'Updating');
+                }
+            });
             el.addEventListener('ui-change', async (e) => {
                 if (e.detail.name === 'set-theme') {
                     ui.theme.set(e.detail.value === 'light');
@@ -2450,7 +2969,7 @@ const pages = {
                             const lbl = sel.querySelector('[data-select-label]');
                             if (lbl) lbl.textContent = label;
                         }
-                        ui.toast(err.message, { kind: 'error' });
+                        if (!err.signedOut) ui.toast(err.message, { kind: 'error' });
                     }
                 } else if (e.detail.name === 'import-drafts' || e.detail.name === 'import-links') {
                     const file = e.detail.value?.[0];
@@ -2471,15 +2990,24 @@ const pages = {
                         const noun = isDrafts ? (n === 1 ? 'snippet' : 'snippets') : (n === 1 ? 'link' : 'links');
                         ui.toast(`Imported ${n} ${noun}`, { kind: 'success', icon: 'file-check' });
                     } catch (err) {
-                        ui.toast(err.message, { kind: 'error' });
+                        if (!err.signedOut) ui.toast(err.message, { kind: 'error' });
                     }
                 }
             });
             try {
-                const [d, l] = await Promise.all([api('/api/drafts'), api('/api/links')]);
+                const [d, l, tokens, log] = await Promise.all([
+                    api('/api/drafts'),
+                    api('/api/links'),
+                    api('/api/auth/tokens'),
+                    api('/api/auth/log'),
+                ]);
                 state.drafts = d;
                 state.links = l;
+                state.tokens = tokens;
+                state.authLog = log;
                 counts();
+                pages.settings.drawTokens();
+                pages.settings.drawActivity();
             } catch {}
         },
     },
@@ -2487,19 +3015,84 @@ const pages = {
 
 const app = {
     current: null,
+    signingOut: null,
+
+    async boot() {
+        try {
+            const res = await fetch('/api/auth/me');
+            if (!res.ok) {
+                await app.signedOut();
+                return;
+            }
+            state.me = await res.json();
+            const s = await api('/api/settings').catch(() => ({ defaultExpiry: 'never' }));
+            state.settings = { defaultExpiry: s?.defaultExpiry || 'never' };
+            connectEvents();
+            app.route();
+        } catch {
+            await app.signedOut();
+        }
+    },
+
+    async enterApp() {
+        const res = await fetch('/api/auth/me');
+        if (!res.ok) {
+            await app.signedOut();
+            return;
+        }
+        state.me = await res.json();
+        const s = await api('/api/settings').catch(() => ({ defaultExpiry: 'never' }));
+        state.settings = { defaultExpiry: s?.defaultExpiry || 'never' };
+        connectEvents();
+        if (location.hash === '#/dashboard') app.route();
+        else location.hash = '#/dashboard';
+    },
+
+    signedOut() {
+        if (app.signingOut) return app.signingOut;
+        disconnectEvents();
+        state.me = null;
+        while (ui.modal.stack.length) ui.modal.stack.at(-1).close();
+        ui.popover.close();
+        app.signingOut = fetch('/api/auth/setup')
+            .then((r) => (r.ok ? r.json() : { pending: false }))
+            .catch(() => ({ pending: false }))
+            .then(({ pending }) => {
+                const target = pending ? '#/setup' : '#/login';
+                if (location.hash === target) app.route();
+                else location.hash = target;
+            })
+            .finally(() => { app.signingOut = null; });
+        return app.signingOut;
+    },
 
     route() {
         const [name] = location.hash.replace(/^#\/?/, '').split('/');
+        const target = pages[name] ? name : 'dashboard';
+        if (!state.me && !pages[target].bare) {
+            app.signedOut();
+            return;
+        }
+        if (state.me && pages[target].bare) {
+            location.hash = '#/dashboard';
+            return;
+        }
         if (app.current) pages[app.current].leave?.();
-        app.current = pages[name] ? name : 'dashboard';
+        app.current = target;
+        const bare = Boolean(pages[app.current].bare);
+        const header = document.querySelector('body > header');
+        header.hidden = bare;
+        header.classList.toggle('hidden', bare);
         const old = document.getElementById('view');
         const el = old.cloneNode(false);
         old.replaceWith(el);
         ui.popover.close();
         ui.tooltip.hide();
         el.innerHTML = pages[app.current].render();
-        Promise.resolve(pages[app.current].mount?.(el)).catch((err) => ui.toast(err.message, { kind: 'error' }));
-        app.renderNav();
+        Promise.resolve(pages[app.current].mount?.(el)).catch((err) => {
+            if (!err.signedOut) ui.toast(err.message, { kind: 'error' });
+        });
+        if (!bare) app.renderNav();
         ui.icons(el);
         ui.cursor.resolveAt();
     },
@@ -2516,6 +3109,34 @@ const app = {
         if (held) nav.querySelector('[aria-current]')?.focus();
     },
 };
+
+ui.on('auth-back-login', () => { location.hash = '#/login'; });
+ui.on('sign-out', async () => {
+    try { await fetch('/api/auth/logout', { method: 'POST' }); } catch {}
+    app.signedOut();
+});
+ui.on('mfa-setup', () => openMFASetupModal(() => pages.settings.refreshAuth()));
+ui.on('mfa-remove', () => openMFARemoveModal(() => pages.settings.refreshAuth()));
+ui.on('token-new', () => openNewTokenModal(() => pages.settings.refreshAuth()));
+ui.on('token-revoke', async (b) => {
+    const t = state.tokens.find((x) => x.id === b.dataset.id);
+    if (!t) return;
+    const ok = await ui.confirm({
+        title: 'Revoke token?',
+        message: `<span class="font-medium text-text">${ui.esc(t.name)}</span> (<span class="font-mono text-text">${ui.esc(t.prefix)}</span>) will stop working immediately.`,
+        confirmLabel: 'Revoke',
+        danger: true,
+        icon: 'trash-2',
+    });
+    if (!ok) return;
+    try {
+        await api(`/api/auth/tokens/${encodeURIComponent(t.id)}`, { method: 'DELETE' });
+        ui.toast('Token revoked', { icon: 'trash-2' });
+        pages.settings.refreshAuth();
+    } catch (err) {
+        if (!err.signedOut) ui.toast(err.message, { kind: 'error' });
+    }
+});
 
 ui.on('md-copy', (b) => ui.copy(b.closest('.group').querySelector('code').textContent, b));
 ui.on('md-retry', (b) => md.mermaid(b.closest('.markdown-body')));
@@ -2646,6 +3267,10 @@ ui.on('drafts-bulk-zip', async () => {
     const ids = [...state.selected];
     try {
         const res = await fetch('/api/drafts/zip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+        if (res.status === 401) {
+            app.signedOut();
+            return;
+        }
         if (!res.ok) {
             const raw = (await res.text()).trim();
             let msg = raw;
@@ -2824,9 +3449,24 @@ const exportJSON = async (endpoint, filename) => {
 ui.on('export-drafts', () => exportJSON('/api/drafts/export', 'shared-export.json'));
 ui.on('export-links', () => exportJSON('/api/links/export', 'resources-export.json'));
 
+let eventSource = null;
+let eventAbort = null;
+
+const disconnectEvents = () => {
+    eventSource?.close();
+    eventSource = null;
+    eventAbort?.abort();
+    eventAbort = null;
+};
+
 const connectEvents = () => {
+    disconnectEvents();
     if (typeof EventSource === 'undefined') return;
     const es = new EventSource('/api/events');
+    const abort = new AbortController();
+    eventSource = es;
+    eventAbort = abort;
+    let checkingAuth = false;
     const dirty = { reset: false, drafts: false, tasks: false, links: false };
     const outOfSight = () => document.visibilityState !== 'visible' || ui.modal.stack.length > 0;
     const refreshSettings = () => api('/api/settings').then((s) => { state.settings = { defaultExpiry: s.defaultExpiry || 'never' }; }).catch(() => {});
@@ -2853,8 +3493,17 @@ const connectEvents = () => {
         if (links && app.current === 'resources' && state.linksStatus === 'ready') pages.resources.load({ silent: true });
     };
 
-    document.addEventListener('visibilitychange', flush);
-    document.addEventListener('ui-overlay-close', flush);
+    document.addEventListener('visibilitychange', flush, { signal: abort.signal });
+    document.addEventListener('ui-overlay-close', flush, { signal: abort.signal });
+
+    es.onerror = () => {
+        if (checkingAuth || !state.me) return;
+        checkingAuth = true;
+        fetch('/api/auth/me')
+            .then((r) => { if (r.status === 401) app.signedOut(); })
+            .catch(() => {})
+            .finally(() => { checkingAuth = false; });
+    };
 
     es.addEventListener('reset', () => {
         refreshSettings();
@@ -2888,8 +3537,7 @@ ui.initScrollObserver();
 ui.initFiles();
 ui.cursor.init();
 ui.caret.init();
-connectEvents();
 window.addEventListener('hashchange', () => app.route());
 window.addEventListener('themechange', () => pages[app.current]?.theme?.(document.getElementById('view')));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
-api('/api/settings').then((s) => { state.settings = { defaultExpiry: s.defaultExpiry || 'never' }; }).catch(() => {}).finally(() => app.route());
+app.boot();

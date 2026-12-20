@@ -8,11 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tanq16/local-content-share/internal/auth"
 	"github.com/tanq16/local-content-share/internal/respond"
 	"github.com/tanq16/local-content-share/internal/settings"
 )
 
-func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request, _ auth.Access) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	mr, err := r.MultipartReader()
 	if err != nil {
