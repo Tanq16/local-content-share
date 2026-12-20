@@ -30,6 +30,10 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if err != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				respond.Error(w, r, http.StatusRequestEntityTooLarge, "shared payload exceeds size limit")
+				return
+			}
 			slog.Error("failed reading share target payload", "err", err)
 			respond.Error(w, r, http.StatusBadRequest, "failed to read shared payload")
 			return
@@ -39,6 +43,10 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 		if part.FileName() != "" || name == "files" {
 			if _, err := s.drafts.SaveFile(part.FileName(), part, expiresAt); err != nil {
 				part.Close()
+				if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+					respond.Error(w, r, http.StatusRequestEntityTooLarge, "shared file exceeds size limit")
+					return
+				}
 				slog.Error("failed saving shared file", "err", err)
 				respond.Error(w, r, http.StatusInternalServerError, "failed to save shared file")
 				return
@@ -48,8 +56,17 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		raw, _ := io.ReadAll(io.LimitReader(part, maxSmallJSONBytes))
+		raw, readErr := io.ReadAll(io.LimitReader(part, maxSmallJSONBytes))
 		part.Close()
+		if readErr != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](readErr); ok {
+				respond.Error(w, r, http.StatusRequestEntityTooLarge, "shared payload exceeds size limit")
+				return
+			}
+			slog.Error("failed reading shared field", "field", name, "err", readErr)
+			respond.Error(w, r, http.StatusBadRequest, "failed to read shared payload")
+			return
+		}
 		val := strings.TrimSpace(string(raw))
 		switch name {
 		case "title":

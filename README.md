@@ -28,16 +28,17 @@ Local Content Share is a self-hosted web app for sharing snippets, files, quick 
 ### Docker
 
 ```bash
-mkdir -p $HOME/.local-content-share
+mkdir -p $HOME/.local-content-share/config $HOME/.local-content-share/data
 ```
 ```bash
 docker run -d --name local-content-share \
   -p 8080:8080 \
-  -v $HOME/.local-content-share:/data \
+  -v $HOME/.local-content-share/config:/config \
+  -v $HOME/.local-content-share/data:/data \
   tanq16/local-content-share:latest
 ```
 
-On Linux, add `--user "$(id -u):$(id -g)"` so files in the mounted folder stay owned by your user.
+On Linux, add `--user "$(id -u):$(id -g)"` so files in the mounted folders stay owned by your user.
 
 Available at `http://localhost:8080`. The same setup as a compose file:
 
@@ -51,6 +52,7 @@ services:
     ports:
       - "8080:8080"
     volumes:
+      - ./config:/config # change as needed
       - ./data:/data # change as needed
     environment:
       - TZ=UTC
@@ -81,7 +83,8 @@ make build
 
 | Flag | Default | Description |
 |---|---|---|
-| `-config` | `~/.config/local-content-share` | Directory storing JSON state files and uploaded file blobs |
+| `-config` | `~/.config/local-content-share` | Directory holding `settings.json` (Docker sets `/config`) |
+| `-data` | `./data` | Directory holding `drafts.json`, `tasks.json`, `links.json`, and uploaded file blobs (Docker sets `/data`) |
 | `-listen` | `127.0.0.1:8080` | Address and port the HTTP server binds to (Docker sets `0.0.0.0:8080`) |
 | `-debug` | `false` | Emit debug-level logs to stderr |
 
@@ -94,7 +97,7 @@ make build
 
 ## Notes
 
-- **Storage layout**: State is stored atomically in `drafts.json`, `tasks.json`, `links.json`, and `settings.json` inside `-config`. Uploaded files are stored under `blobs/<id>.blob` with their original filenames kept in metadata.
+- **Storage layout**: `settings.json` is stored in `-config`, while `drafts.json`, `tasks.json`, `links.json`, and uploaded file blobs (`blobs/<id>.blob`, with original filenames kept in metadata) are stored atomically in `-data`.
 - **Expiration behavior**: Expirations are stored in UTC and displayed in each browser's local timezone. Items past their expiration move behind a collapsed divider on the Dashboard until extended or deleted.
 - **Reverse proxies**: Disable proxy request and response buffering and raise the maximum body size (such as `client_max_body_size 1G; proxy_buffering off; proxy_request_buffering off;` in Nginx) so SSE updates and large file uploads stream without delay.
 - **Upload limits**: Multipart uploads stream directly to disk with a 1 GiB per-request limit.

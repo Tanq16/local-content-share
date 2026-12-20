@@ -5,11 +5,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -25,9 +22,10 @@ import (
 const fileName = "drafts.json"
 
 var (
-	ErrNotFound = errors.New("draft not found")
-	validColors = []string{"neutral", "mauve", "lavender", "blue", "teal", "green", "yellow", "peach", "red", "pink"}
-	inlineMIMEs = []string{
+	ErrNotFound     = errors.New("draft not found")
+	ErrEmptyContent = errors.New("snippet content is required")
+	validColors     = []string{"neutral", "mauve", "lavender", "blue", "teal", "green", "yellow", "peach", "red", "pink"}
+	inlineMIMEs     = []string{
 		"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif",
 		"application/pdf",
 		"video/mp4", "video/webm", "video/ogg",
@@ -50,8 +48,6 @@ type Draft struct {
 	MIME      string     `json:"mime,omitempty"`
 	MediaKind string     `json:"mediaKind,omitempty"`
 	Src       string     `json:"src,omitempty"`
-	Width     int        `json:"width,omitzero"`
-	Height    int        `json:"height,omitzero"`
 	Size      int64      `json:"size,omitzero"`
 	CreatedAt time.Time  `json:"createdAt"`
 	UpdatedAt time.Time  `json:"updatedAt"`
@@ -121,7 +117,7 @@ func (s *Store) Get(id string) (Draft, bool) {
 func (s *Store) CreateSnippet(title, content, color string, pinned bool, expiresAt *time.Time) (Draft, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
-		return Draft{}, errors.New("snippet content is required")
+		return Draft{}, ErrEmptyContent
 	}
 	now := time.Now().UTC()
 	title = cmp.Or(strings.TrimSpace(title), now.Format("Jan-02 15-04"))
@@ -213,15 +209,6 @@ func (s *Store) SaveFile(filename string, r io.Reader, expiresAt *time.Time) (Dr
 	cleanupTmp = false
 
 	mimeType, mediaKind := classifyFile(cleanName, head)
-	var width, height int
-	if mediaKind == "image" {
-		if f, err := s.blobs.Open(blobName); err == nil {
-			if cfg, _, err := image.DecodeConfig(f); err == nil {
-				width, height = cfg.Width, cfg.Height
-			}
-			f.Close()
-		}
-	}
 
 	var src string
 	if mediaKind == "image" || mediaKind == "video" || mediaKind == "pdf" {
@@ -235,8 +222,6 @@ func (s *Store) SaveFile(filename string, r io.Reader, expiresAt *time.Time) (Dr
 		MIME:      mimeType,
 		MediaKind: mediaKind,
 		Src:       src,
-		Width:     width,
-		Height:    height,
 		Size:      written,
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -249,7 +234,9 @@ func (s *Store) SaveFile(filename string, r io.Reader, expiresAt *time.Time) (Dr
 	next = append(next, item)
 	next = append(next, s.items...)
 	if err := storage.WriteJSON(s.dir, fileName, next); err != nil {
-		s.blobs.Remove(blobName)
+		if rmErr := s.blobs.Remove(blobName); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			slog.Warn("failed removing blob after write error", "blob", blobName, "err", rmErr)
+		}
 		return Draft{}, err
 	}
 	s.items = next
@@ -314,7 +301,10 @@ func (s *Store) Delete(id string) error {
 	}
 	s.items = next
 	if removed.Kind == "file" {
-		s.blobs.Remove(removed.ID + ".blob")
+		blobName := removed.ID + ".blob"
+		if err := s.blobs.Remove(blobName); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("failed removing blob", "blob", blobName, "err", err)
+		}
 	}
 	return nil
 }
@@ -351,7 +341,9 @@ func (s *Store) BulkDelete(ids []string) (int, error) {
 	}
 	s.items = next
 	for _, blobName := range removedBlobs {
-		s.blobs.Remove(blobName)
+		if err := s.blobs.Remove(blobName); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("failed removing blob", "blob", blobName, "err", err)
+		}
 	}
 	return deleted, nil
 }
@@ -451,8 +443,16 @@ func (s *Store) WriteZIP(w io.Writer, ids []string) error {
 	}
 	s.mu.Unlock()
 
+	for _, d := range selected {
+		if d.Kind == "file" {
+			if _, err := s.blobs.Stat(d.ID + ".blob"); err != nil {
+				return err
+			}
+		}
+	}
+
 	zw := zip.NewWriter(w)
-	used := make(map[string]int, len(selected))
+	used := make(map[string]struct{}, len(selected))
 
 	for _, d := range selected {
 		entryName := sanitizeFilename(d.Title)
@@ -467,7 +467,7 @@ func (s *Store) WriteZIP(w io.Writer, ids []string) error {
 		if d.Kind == "file" {
 			f, err := s.blobs.Open(d.ID + ".blob")
 			if err != nil {
-				continue
+				return err
 			}
 			ew, err := zw.Create(entryName)
 			if err != nil {
@@ -521,16 +521,22 @@ func sanitizeFilename(name string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func uniqueArchiveName(name string, used map[string]int) string {
+func uniqueArchiveName(name string, used map[string]struct{}) string {
 	key := strings.ToLower(name)
-	count := used[key]
-	used[key] = count + 1
-	if count == 0 {
+	if _, exists := used[key]; !exists {
+		used[key] = struct{}{}
 		return name
 	}
 	ext := path.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
-	return fmt.Sprintf("%s (%d)%s", stem, count+1, ext)
+	for n := 2; ; n++ {
+		cand := fmt.Sprintf("%s (%d)%s", stem, n, ext)
+		candKey := strings.ToLower(cand)
+		if _, exists := used[candKey]; !exists {
+			used[candKey] = struct{}{}
+			return cand
+		}
+	}
 }
 
 func classifyFile(name string, head []byte) (string, string) {

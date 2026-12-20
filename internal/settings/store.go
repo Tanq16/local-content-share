@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -11,7 +12,10 @@ import (
 
 const fileName = "settings.json"
 
-var validExpiries = []string{"1h", "4h", "1d", "1w", "1m", "never"}
+var (
+	ErrInvalidExpiry = errors.New("invalid defaultExpiry")
+	validExpiries    = []string{"1h", "4h", "1d", "1w", "1m", "never"}
+)
 
 type Settings struct {
 	DefaultExpiry string `json:"defaultExpiry"`
@@ -44,7 +48,7 @@ func (s *Store) Get() Settings {
 
 func (s *Store) Update(next Settings) (Settings, error) {
 	if !slices.Contains(validExpiries, next.DefaultExpiry) {
-		return Settings{}, fmt.Errorf("invalid defaultExpiry: %q", next.DefaultExpiry)
+		return Settings{}, fmt.Errorf("%w: %q", ErrInvalidExpiry, next.DefaultExpiry)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

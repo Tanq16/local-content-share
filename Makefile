@@ -10,7 +10,6 @@ GOARCH  ?= $(shell go env GOARCH)
 
 TAILWIND_VERSION    := 4.3.5
 LUCIDE_VERSION      := 1.77.0
-FONTAWESOME_VERSION := 7.3.1
 MARKED_VERSION      := 18.2.1
 DOMPURIFY_VERSION   := 3.5.0
 HIGHLIGHTJS_VERSION := 11.12.0
@@ -18,15 +17,13 @@ MERMAID_VERSION     := 12.3.0
 PDFJS_VERSION       := 6.5.438
 
 ICONS := \
-	archive arrow-down-up calendar captions check chevron-down chevron-left chevron-right chevrons-up-down \
-	circle-alert circle-check circle-help clock code copy download ellipsis ellipsis-vertical external-link \
-	eye eye-off file file-archive file-check file-code file-down file-text file-x film folder folder-open \
-	git-branch globe hard-drive image inbox info layers layout-dashboard library lightbulb link-2 list-filter \
-	list-todo loader-circle maximize maximize-2 minimize moon move-horizontal move-vertical palette panel-left \
-	panel-left-open paperclip pause pencil pin play plus refresh-cw rotate-cw search search-x settings-2 sheet \
-	skip-back skip-forward square-check sticky-note sun trash-2 triangle-alert undo-2 upload volume-2 volume-x \
-	x zoom-in zoom-out
-FA_ICONS := brands/github
+	archive arrow-down-up bell-ring calendar check chevron-down chevron-left chevron-right chevrons-up-down \
+	circle-alert circle-check circle-help clock code copy download ellipsis external-link eye eye-off file \
+	file-archive file-check file-code file-down file-text file-x film folder folder-open git-branch globe \
+	image inbox info layout-dashboard library lightbulb link-2 list-filter list-todo loader-circle maximize \
+	minimize moon move-horizontal move-vertical octagon-alert paperclip pause pencil pin play plus refresh-cw \
+	rotate-cw search search-x settings-2 sheet square-check sticky-note sun trash-2 triangle-alert upload \
+	volume-2 volume-x x zoom-in zoom-out
 
 STATIC_DIR := internal/server/static
 JS_DIR     := $(STATIC_DIR)/js
@@ -93,10 +90,6 @@ icons:
 	for n in $(ICONS); do \
 	  svg="$$(curl -sfL "https://cdn.jsdelivr.net/npm/lucide-static@$(LUCIDE_VERSION)/icons/$$n.svg")" || { echo "icon $$n is not in lucide-static $(LUCIDE_VERSION)"; exit 1; }; \
 	  printf "    '%s': '%s',\n" "$$n" "$$(printf '%s' "$$svg" | grep -v '^<!--' | tr -s ' \n' ' ')" >> "$$out"; \
-	done; \
-	for n in $(FA_ICONS); do \
-	  svg="$$(curl -sfL "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@$(FONTAWESOME_VERSION)/svgs/$$n.svg")" || { echo "icon $$n is not in Font Awesome Free $(FONTAWESOME_VERSION)"; exit 1; }; \
-	  printf "    'fa-%s': '%s',\n" "$${n#*/}" "$$(printf '%s' "$$svg" | sed 's/<svg /<svg width="24" height="24" /')" >> "$$out"; \
 	done; \
 	echo '};' >> "$$out"; \
 	mv "$$out" "$(JS_DIR)/icons.js"

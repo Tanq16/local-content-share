@@ -22,7 +22,12 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := s.tasks.Create(body.Text)
 	if err != nil {
-		respond.Error(w, r, http.StatusBadRequest, err.Error())
+		if errors.Is(err, tasks.ErrEmptyText) {
+			respond.Error(w, r, http.StatusBadRequest, err.Error())
+			return
+		}
+		slog.Error("failed to create task", "err", err)
+		respond.Error(w, r, http.StatusInternalServerError, "failed to save task")
 		return
 	}
 	s.broadcast("tasks")
@@ -40,11 +45,15 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := s.tasks.Update(id, body.Text, body.Done)
 	if err != nil {
-		if errors.Is(err, tasks.ErrNotFound) {
+		switch {
+		case errors.Is(err, tasks.ErrNotFound):
 			respond.Error(w, r, http.StatusNotFound, "task not found")
-			return
+		case errors.Is(err, tasks.ErrEmptyText):
+			respond.Error(w, r, http.StatusBadRequest, err.Error())
+		default:
+			slog.Error("failed to update task", "id", id, "err", err)
+			respond.Error(w, r, http.StatusInternalServerError, "failed to update task")
 		}
-		respond.Error(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	s.broadcast("tasks")

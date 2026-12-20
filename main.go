@@ -34,28 +34,29 @@ func main() {
 	if err != nil {
 		home = "."
 	}
-	configDir := flag.String("config", filepath.Join(home, ".config", "local-content-share"), "Directory holding settings and data")
+	configDir := flag.String("config", filepath.Join(home, ".config", "local-content-share"), "Directory holding settings")
+	dataDir := flag.String("data", "./data", "Directory holding stored data")
 	listen := flag.String("listen", "127.0.0.1:8080", "Address to listen on")
 	debug := flag.Bool("debug", false, "Log at debug level")
 	flag.Parse()
 
 	setupLogs(*debug)
-	slog.Info("starting", "version", Version, "config", *configDir)
+	slog.Info("starting", "version", Version, "config", *configDir, "data", *dataDir)
 
-	draftStore, err := drafts.NewStore(*configDir)
+	draftStore, err := drafts.NewStore(*dataDir)
 	if err != nil {
 		slog.Error("failed to open drafts store", "err", err)
 		os.Exit(1)
 	}
 	defer draftStore.Close()
 
-	taskStore, err := tasks.NewStore(*configDir)
+	taskStore, err := tasks.NewStore(*dataDir)
 	if err != nil {
 		slog.Error("failed to open tasks store", "err", err)
 		os.Exit(1)
 	}
 
-	linkStore, err := links.NewStore(*configDir)
+	linkStore, err := links.NewStore(*dataDir)
 	if err != nil {
 		slog.Error("failed to open links store", "err", err)
 		os.Exit(1)

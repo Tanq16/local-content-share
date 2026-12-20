@@ -39,7 +39,12 @@ func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	item, err := s.drafts.CreateSnippet(body.Title, body.Content, body.Color, body.Pinned, body.ExpiresAt)
 	if err != nil {
-		respond.Error(w, r, http.StatusBadRequest, err.Error())
+		if errors.Is(err, drafts.ErrEmptyContent) {
+			respond.JSON(w, r, http.StatusBadRequest, map[string]string{"error": err.Error(), "field": "draft-content"})
+			return
+		}
+		slog.Error("failed to create snippet", "err", err)
+		respond.Error(w, r, http.StatusInternalServerError, "failed to save snippet")
 		return
 	}
 	s.broadcast("drafts")
@@ -75,8 +80,17 @@ func (s *Server) handleUploadDrafts(w http.ResponseWriter, r *http.Request) {
 
 		name := part.FormName()
 		if name == "expiresAt" {
-			raw, _ := io.ReadAll(io.LimitReader(part, 128))
+			raw, readErr := io.ReadAll(io.LimitReader(part, 128))
 			part.Close()
+			if readErr != nil {
+				if _, ok := errors.AsType[*http.MaxBytesError](readErr); ok {
+					respond.Error(w, r, http.StatusRequestEntityTooLarge, "upload exceeds size limit")
+					return
+				}
+				slog.Error("failed reading expiresAt field", "err", readErr)
+				respond.Error(w, r, http.StatusBadRequest, "failed to read upload")
+				return
+			}
 			val := strings.TrimSpace(string(raw))
 			if val != "" && val != "null" {
 				t, err := time.Parse(time.RFC3339, val)
@@ -121,9 +135,14 @@ func (s *Server) handleUploadDrafts(w http.ResponseWriter, r *http.Request) {
 	if expirySeen && expiresAt != nil {
 		for i, item := range created {
 			if item.ExpiresAt == nil {
-				if updated, err := s.drafts.Update(item.ID, drafts.UpdatePatch{HasExpiresAt: true, ExpiresAt: expiresAt}); err == nil {
-					created[i] = updated
+				updated, err := s.drafts.Update(item.ID, drafts.UpdatePatch{HasExpiresAt: true, ExpiresAt: expiresAt})
+				if err != nil {
+					slog.Error("failed applying upload expiry", "id", item.ID, "err", err)
+					s.broadcast("drafts")
+					respond.Error(w, r, http.StatusInternalServerError, "failed to apply upload expiration")
+					return
 				}
+				created[i] = updated
 			}
 		}
 	}
@@ -225,9 +244,24 @@ func (s *Server) handleZIPDrafts(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "shared-bundle.zip"}))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if err := s.drafts.WriteZIP(w, body.IDs); err != nil {
+	tw := &trackingWriter{w: w}
+	if err := s.drafts.WriteZIP(tw, body.IDs); err != nil {
 		slog.Error("failed writing zip bundle", "err", err)
+		if !tw.wrote {
+			w.Header().Del("Content-Disposition")
+			respond.Error(w, r, http.StatusInternalServerError, "failed to build zip bundle")
+		}
 	}
+}
+
+type trackingWriter struct {
+	w     io.Writer
+	wrote bool
+}
+
+func (t *trackingWriter) Write(p []byte) (int, error) {
+	t.wrote = true
+	return t.w.Write(p)
 }
 
 func (s *Server) handleExportDrafts(w http.ResponseWriter, r *http.Request) {

@@ -105,8 +105,13 @@ async function api(url, opts = {}) {
     if (!res.ok) {
         const raw = (await res.text()).trim();
         let msg = raw;
-        try { msg = JSON.parse(raw).error || raw; } catch {}
-        throw new Error(msg || `Request failed (${res.status})`);
+        let field = '';
+        try {
+            const parsed = JSON.parse(raw);
+            msg = parsed.error || raw;
+            field = parsed.field || '';
+        } catch {}
+        throw Object.assign(new Error(msg || `Request failed (${res.status})`), field ? { field } : {});
     }
     if (res.status === 204) return null;
     return res.json();
@@ -122,10 +127,12 @@ const mermaidConfig = () => {
         layout: 'dagre',
         fontFamily: 'Inter',
         ...Object.fromEntries(['flowchart', 'sequence', 'gantt', 'pie', 'gitGraph', 'state', 'timeline', 'mindmap'].map((d) => [d, { useMaxWidth: false }])),
+        themeCSS: `${[0, 1, 2, 3].map((i) => `.taskText.activeText${i}, .taskText.activeCritText${i}`).join(', ')} { fill: ${c('base')} !important; }`,
         themeVariables: {
             darkMode: !document.documentElement.classList.contains('light'),
             background: c('base'),
             mainBkg: c('base'),
+
             primaryColor: c('surface0'),
             primaryTextColor: c('text'),
             primaryBorderColor: c('blue'),
@@ -135,10 +142,15 @@ const mermaidConfig = () => {
             tertiaryColor: c('surface0'),
             tertiaryTextColor: c('text'),
             tertiaryBorderColor: c('surface2'),
+
             lineColor: c('blue'),
             arrowheadColor: c('blue'),
             textColor: c('text'),
             titleColor: c('mauve'),
+            noteBkgColor: c('surface1'),
+            noteTextColor: c('yellow'),
+            noteBorderColor: c('surface2'),
+
             nodeBkg: c('surface0'),
             nodeBorder: c('blue'),
             clusterBkg: c('mantle'),
@@ -146,6 +158,64 @@ const mermaidConfig = () => {
             defaultLinkColor: c('blue'),
             edgeLabelBackground: c('surface0'),
             nodeTextColor: c('text'),
+
+            actorBkg: c('surface0'),
+            actorBorder: c('blue'),
+            actorTextColor: c('text'),
+            actorLineColor: c('surface2'),
+            signalColor: c('pink'),
+            signalTextColor: c('text'),
+            labelBoxBkgColor: c('surface1'),
+            labelBoxBorderColor: c('surface2'),
+            labelTextColor: c('text'),
+            loopTextColor: c('yellow'),
+            activationBorderColor: c('mauve'),
+            activationBkgColor: c('surface1'),
+            sequenceNumberColor: c('base'),
+
+            sectionBkgColor: c('mantle'),
+            altSectionBkgColor: c('base'),
+            sectionBkgColor2: c('crust'),
+            taskBkgColor: c('blue'),
+            taskBorderColor: c('lavender'),
+            taskTextColor: c('base'),
+            taskTextLightColor: c('base'),
+            taskTextDarkColor: c('text'),
+            taskTextOutsideColor: c('text'),
+            taskTextClickableColor: c('sky'),
+            activeTaskBkgColor: c('mauve'),
+            activeTaskBorderColor: c('pink'),
+            doneTaskBkgColor: c('surface1'),
+            doneTaskBorderColor: c('surface2'),
+            critBkgColor: c('red'),
+            critBorderColor: c('maroon'),
+            gridColor: c('surface0'),
+            todayLineColor: c('red'),
+
+            pie1: c('mauve'), pie2: c('blue'), pie3: c('green'), pie4: c('yellow'),
+            pie5: c('red'), pie6: c('teal'), pie7: c('peach'), pie8: c('sky'),
+            pie9: c('pink'), pie10: c('sapphire'), pie11: c('maroon'), pie12: c('lavender'),
+            pieTitleTextColor: c('text'),
+            pieSectionTextColor: c('base'),
+            pieLegendTextColor: c('text'),
+            pieStrokeColor: c('base'),
+            pieOuterStrokeColor: c('surface0'),
+
+            git0: c('blue'), git1: c('mauve'), git2: c('green'), git3: c('yellow'),
+            git4: c('red'), git5: c('teal'), git6: c('peach'), git7: c('sapphire'),
+            gitInv0: c('base'), gitInv1: c('base'), gitInv2: c('base'), gitInv3: c('base'),
+            gitInv4: c('base'), gitInv5: c('base'), gitInv6: c('base'), gitInv7: c('base'),
+            commitLabelColor: c('subtext1'),
+            commitLabelBackground: c('base'),
+            tagLabelColor: c('base'),
+            tagLabelBackground: c('yellow'),
+            tagLabelBorder: c('peach'),
+
+            labelBackgroundColor: c('surface0'),
+
+            cScale0: c('surface0'), cScale1: c('blue'), cScale2: c('mauve'), cScale3: c('green'),
+            cScale4: c('yellow'), cScale5: c('red'), cScale6: c('teal'), cScale7: c('peach'),
+            cScale8: c('sky'), cScale9: c('pink'), cScale10: c('sapphire'), cScale11: c('lavender'),
         },
     };
 };
@@ -179,7 +249,7 @@ const md = {
                     return `<div class="group relative"><pre data-scroll data-scroll-cue><code class="hljs language-${language}">${ui.esc(text)}</code></pre></div>`;
                 },
                 checkbox({ checked }) {
-                    return `<span role="checkbox" aria-checked="${checked}" tabindex="0" class="mr-2 inline-flex size-4.5 items-center justify-center rounded-md align-top mt-[calc((1lh-1.125rem)/2)] transition-colors ${checked ? 'bg-mauve text-crust' : 'bg-surface1 hover:bg-surface2'}">${checked ? '<i data-icon="check" class="size-3" stroke-width="3"></i>' : ''}</span>`;
+                    return `<span role="checkbox" aria-checked="${checked}" tabindex="0" class="mr-2 inline-flex size-5 items-center justify-center rounded-lg align-top mt-[calc((1lh-1.25rem)/2)] transition-colors ${checked ? 'bg-mauve text-crust' : 'bg-surface1 hover:bg-surface2'}">${checked ? '<i data-icon="check" class="size-3.5" stroke-width="3"></i>' : ''}</span>`;
                 },
                 heading({ tokens, depth }) {
                     const text = this.parser.parseInline(tokens);
@@ -247,6 +317,7 @@ const md = {
         container.querySelectorAll('.mermaid').forEach((n) => {
             n.dataset.src ??= n.textContent;
             n.removeAttribute('data-processed');
+            n.removeAttribute('data-failed');
             n.textContent = n.dataset.src;
             md.seen.observe(n);
         });
@@ -290,16 +361,22 @@ const md = {
                     await mermaid.run({ nodes: [n] });
                     md.fit(n);
                     md.fitter.observe(n);
-                } catch (err) {
-                    ui.toast(`Diagram failed: ${err.message}`, { tone: 'red', icon: 'circle-alert' });
+                } catch {
+                    if (!n.querySelector('svg')) md.fail(n, 'This diagram has a syntax error');
                 }
                 await new Promise((r) => setTimeout(r));
             }
-        } catch (err) {
-            ui.toast(`Diagrams failed: ${err.message}`, { tone: 'red', icon: 'circle-alert' });
+        } catch {
+            md.pending.splice(0).forEach((n) => md.fail(n, 'The diagram renderer did not load', true));
         } finally {
             md.draining = false;
         }
+    },
+
+    fail(n, text, retry = false) {
+        n.dataset.failed = '';
+        n.innerHTML = `<div class="flex min-h-24 flex-col items-center justify-center gap-3 text-center text-sm"><span class="flex items-center gap-2"><i data-icon="circle-alert" class="size-4 shrink-0 text-red"></i>${ui.esc(text)}</span>${retry ? ui.button('Retry', { size: 'sm', icon: 'rotate-cw', action: 'md-retry' }) : ''}</div>`;
+        ui.icons(n);
     },
 };
 
@@ -320,11 +397,10 @@ const openViewer = (html, onClose) => {
         close() {
             if (!el.isConnected) return;
             el.remove();
-            ui.modal.stack.splice(ui.modal.stack.indexOf(entry), 1);
-            onClose?.();
+            ui.modal.drop(entry, onClose);
         },
     };
-    ui.modal.stack.push(entry);
+    ui.modal.push(entry);
     ui.icons(el);
     return entry;
 };
@@ -338,7 +414,6 @@ const reader = {
     abort: null,
     observer: null,
     currentSrc: '',
-    currentTitle: '',
 
     load() {
         reader.modules ||= (async () => {
@@ -365,8 +440,7 @@ const reader = {
 
     openModal(draft) {
         reader.currentSrc = draft.src;
-        reader.currentTitle = draft.title;
-        const entry = openViewer(`<section class="fixed inset-0 z-50 bg-crust">
+        const entry = openViewer(`<section class="fixed inset-0 z-50 bg-base">
             <div data-reader-container data-scroll tabindex="-1" class="absolute inset-0 overflow-auto overscroll-contain outline-none"><div class="pdfViewer pt-16 pb-3"></div></div>
             <div data-reader-loading class="pointer-events-none absolute inset-0 grid place-items-center text-overlay1">${ui.spinner('size-6')}</div>
             ${viewerBar(draft.title, reader.tools(), 'viewer-close')}
@@ -428,8 +502,8 @@ const reader = {
             page.value = '1';
         } catch (err) {
             if (seq !== reader.seq) return;
-            loading.hidden = true;
-            ui.toast(`Failed to open "${draft.title}": ${err.message}`, { tone: 'red', icon: 'circle-alert' });
+            loading.innerHTML = ui.empty({ icon: 'file-x', title: `Could not open ${draft.title}`, hint: ui.esc(err.message) });
+            ui.icons(loading);
         }
 
         page.addEventListener('focus', () => page.select(), { signal });
@@ -467,7 +541,6 @@ const reader = {
 };
 
 const vp = {
-    captions: true,
     rates: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
     root: null,
     el: null,
@@ -488,7 +561,6 @@ const vp = {
             <div class="absolute inset-0 flex items-center justify-center [container-type:size]">
                 <div data-video-frame class="relative aspect-[var(--ar)] w-[min(100cqw,calc(100cqh*var(--ar)))] [--ar:1.7778]"><video playsinline preload="metadata" class="size-full bg-black object-contain"></video></div>
             </div>
-            <div data-video-captions hidden class="pointer-events-none absolute inset-x-0 bottom-32 flex flex-col items-center gap-1 px-6 text-center transition-[bottom] duration-200 group-[.idle]/player:bottom-6"></div>
             <div data-video-loading hidden class="pointer-events-none absolute inset-0 grid place-items-center">${ui.spinner('size-8')}</div>
             <div data-video-flash class="pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full bg-crust/70 px-4 py-2 text-sm font-semibold tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-200"></div>
             <div data-controls class="absolute inset-x-0 top-0 flex items-center gap-3 bg-linear-to-b from-crust/85 to-transparent px-4 pt-3 pb-12 sm:px-5 ${fade}">
@@ -500,7 +572,7 @@ const vp = {
                 <div class="flex items-center gap-3 px-2">
                     <span data-video="time" class="min-w-10 text-right text-xs tabular-nums text-subtext1">0:00</span>
                     ${ui.seek({ attrs: `data-video="seek" ${track}` })}
-                    <span data-video="duration" class="min-w-10 text-xs tabular-nums text-subtext1">${ui.clock(draft.duration || 0)}</span>
+                    <span data-video="duration" class="min-w-10 text-xs tabular-nums text-subtext1">0:00</span>
                 </div>
                 <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
                     <div class="flex min-w-0 items-center gap-1">${btn('volume-2', 'vp-mute', 'Mute')}<span class="flex w-20 items-center max-md:hidden">${ui.seek({ label: 'Volume', attrs: 'data-video="volume" style="--fill: var(--ctp-text); --track: color-mix(in oklab, var(--ctp-text) 22%, transparent)"' })}</span></div>
@@ -509,7 +581,6 @@ const vp = {
                     </div>
                     <div class="flex items-center justify-end gap-1">
                         <button type="button" data-action="vp-speed" data-tip="Playback speed" aria-haspopup="menu" class="inline-flex h-10 min-w-10 items-center justify-center rounded-full px-2 text-sm font-semibold tabular-nums text-text transition-colors hover:bg-surface0/50 ${ui.cls.focus}">1x</button>
-                        ${btn('captions', 'vp-captions', 'Captions', { attrs: `aria-pressed="${vp.captions}"` })}
                         ${btn('maximize', 'vp-fullscreen', 'Full screen')}
                     </div>
                 </div>
@@ -525,16 +596,7 @@ const vp = {
         const v = vp.el;
         const q = (sel) => root.querySelector(sel);
 
-        if (item.poster) v.poster = item.poster;
         v.src = item.src || '';
-        if (item.captions) {
-            const t = Object.assign(document.createElement('track'), { kind: 'captions', srclang: 'en', label: 'English', src: item.captions });
-            v.appendChild(t);
-            t.track.mode = vp.captions ? 'hidden' : 'disabled';
-            t.track.addEventListener('cuechange', vp.renderCaptions);
-        } else {
-            q('[data-action="vp-captions"]').hidden = true;
-        }
 
         v.addEventListener('play', () => { vp.renderState(); vp.wake(); });
         v.addEventListener('pause', () => { vp.renderState(); vp.wake(); });
@@ -625,17 +687,8 @@ const vp = {
 
     fullscreen() {
         if (document.fullscreenElement) document.exitFullscreen();
-        else if (vp.root.requestFullscreen) vp.root.requestFullscreen().catch(() => ui.toast('Full screen was refused by the browser', { tone: 'red', icon: 'circle-alert' }));
+        else if (vp.root.requestFullscreen) vp.root.requestFullscreen().catch(() => ui.toast('Full screen was refused by the browser', { kind: 'error' }));
         else vp.el.webkitEnterFullscreen?.();
-    },
-
-    toggleCaptions() {
-        const track = vp.el?.textTracks[0];
-        if (!track) return;
-        vp.captions = !vp.captions;
-        track.mode = vp.captions ? 'hidden' : 'disabled';
-        vp.root.querySelector('[data-action="vp-captions"]').setAttribute('aria-pressed', String(vp.captions));
-        vp.renderCaptions();
     },
 
     wake() {
@@ -676,7 +729,6 @@ const vp = {
             ArrowLeft: () => vp.skip(e.shiftKey ? -30 : -10),
             ArrowRight: () => vp.skip(e.shiftKey ? 30 : 10),
             f: vp.fullscreen,
-            c: vp.toggleCaptions,
             m: () => { vp.el.muted = !vp.el.muted; },
         };
         const action = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
@@ -696,7 +748,7 @@ const vp = {
     renderProgress() {
         if (!vp.el || vp.seeking) return;
         const v = vp.el;
-        const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (vp.item?.duration || 0);
+        const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
         const c = Math.min(v.currentTime || 0, d);
         ui.setSeek(vp.root.querySelector('[data-video="seek"]'), c, d);
         vp.root.querySelector('[data-video="time"]').textContent = ui.clock(c);
@@ -712,20 +764,6 @@ const vp = {
         b.dataset.tip = v.muted ? 'Unmute' : 'Mute';
         ui.icons(b);
     },
-
-    renderCaptions() {
-        if (!vp.root) return;
-        const box = vp.root.querySelector('[data-video-captions]');
-        const track = vp.el.textTracks[0];
-        const cues = vp.captions && track ? [...(track.activeCues || [])] : [];
-        box.replaceChildren(...cues.flatMap((cue) => cue.text.split('\n')).map((line) => {
-            const s = document.createElement('span');
-            s.className = 'rounded-lg bg-crust/80 px-2.5 py-0.5 text-sm font-medium text-text sm:text-[16px] lg:text-lg';
-            s.textContent = line;
-            return s;
-        }));
-        box.hidden = cues.length === 0;
-    },
 };
 
 const openImageGallery = (images, startIdx) => {
@@ -736,13 +774,13 @@ const openImageGallery = (images, startIdx) => {
         const nav = images.length > 1 ? `
             <span class="absolute top-1/2 left-3 z-10 -translate-y-1/2">${ui.iconButton('chevron-left', { tip: 'Previous image', variant: 'secondary', attrs: 'data-img-nav="-1"', disabled: idx === 0 })}</span>
             <span class="absolute top-1/2 right-3 z-10 -translate-y-1/2">${ui.iconButton('chevron-right', { tip: 'Next image', variant: 'secondary', attrs: 'data-img-nav="1"', disabled: idx === images.length - 1 })}</span>` : '';
-        return `<img src="${ui.esc(cur.src)}" alt="${ui.esc(cur.title)}" class="max-h-full max-w-full object-contain p-4 pt-16">${viewerBar(cur.title, tools, 'viewer-close')}${nav}`;
+        return `<img src="${ui.esc(cur.src)}" alt="${ui.esc(cur.title)}" class="max-h-full max-w-full object-contain">${viewerBar(cur.title, tools, 'viewer-close')}${nav}`;
     };
     const onKey = (e) => {
         if (e.key === 'ArrowLeft' && idx > 0) { idx--; update(); }
         else if (e.key === 'ArrowRight' && idx < images.length - 1) { idx++; update(); }
     };
-    const entry = openViewer(`<section class="fixed inset-0 z-50 flex items-center justify-center bg-crust">${renderImg()}</section>`, () => document.removeEventListener('keydown', onKey));
+    const entry = openViewer(`<section class="dark fixed inset-0 z-50 flex items-center justify-center bg-crust">${renderImg()}</section>`, () => document.removeEventListener('keydown', onKey));
     const update = () => {
         entry.el.innerHTML = renderImg();
         ui.icons(entry.el);
@@ -816,14 +854,8 @@ const pageHead = (title, bar = '') => `<h1 class="mb-3 font-display text-2xl tex
 const expiryControlHtml = (prefix, { preset = 'never', customDate = '', customTime = '' } = {}) => {
     const defDate = customDate || ui.ymd(new Date(Date.now() + 86400e3));
     const defTime = customTime || '09:00';
-    const pills = `<span role="radiogroup" data-ui="radiogroup" data-name="${prefix}-expiry" data-value="${ui.esc(preset)}" class="flex flex-wrap gap-1.5">
-        ${EXPIRY_PRESETS.map((o) => {
-            const on = o.value === preset;
-            return `<button type="button" role="radio" data-ui="radio" data-value="${ui.esc(o.value)}" aria-checked="${on}" tabindex="${on ? 0 : -1}" class="inline-flex h-8 items-center justify-center rounded-full bg-surface0 px-3 text-xs font-medium text-subtext0 transition-colors hover:bg-surface1 hover:text-text aria-checked:bg-mauve/15 aria-checked:text-mauve ${ui.cls.focus}">${ui.esc(o.label)}</button>`;
-        }).join('')}
-    </span>`;
     return `<div data-expiry-group="${prefix}" class="flex flex-col gap-2">
-        ${pills}
+        ${ui.segmented({ name: `${prefix}-expiry`, value: preset, options: EXPIRY_PRESETS })}
         <div data-custom-expiry ${preset === 'custom' ? '' : 'hidden'} class="grid grid-cols-[1fr_9rem] gap-2">
             ${ui.datePicker({ name: `${prefix}-date`, value: defDate, placeholder: 'Expiry date' })}
             ${ui.timePicker({ name: `${prefix}-time`, value: defTime, hour12: true, placeholder: 'Time' })}
@@ -862,16 +894,54 @@ const fileMetaIcon = (d) => {
     return map[d.mediaKind] || ['file', 'neutral'];
 };
 
+const renderSnippetSource = (sourceEl, content) => {
+    const code = sourceEl?.querySelector('code');
+    if (!code) return;
+    if (typeof hljs !== 'undefined') {
+        try {
+            code.innerHTML = hljs.highlight(content || '', { language: 'markdown' }).value;
+            return;
+        } catch {}
+    }
+    code.textContent = content || '';
+};
+
+const submitFormModal = async (m, fn) => {
+    const panel = m.el.querySelector('[data-modal-body]');
+    const go = m.el.querySelector('[type="submit"]');
+    panel.querySelector('[data-form-error]')?.remove();
+    if (go) go.disabled = true;
+    ui.cursor.busy(true);
+    try {
+        await fn();
+    } catch (err) {
+        const input = err.field && m.el.querySelector(`[data-name="${CSS.escape(err.field)}"]`);
+        if (input) {
+            ui.invalid(input, err.message);
+            input.focus();
+        } else {
+            panel.insertAdjacentHTML('afterbegin', `<div data-form-error class="pb-4">${ui.banner({ tone: 'red', icon: 'circle-alert', body: ui.esc(err.message) })}</div>`);
+            ui.icons(panel.firstElementChild);
+            ui.caret.request();
+        }
+    } finally {
+        if (go) go.disabled = false;
+        ui.cursor.busy(false);
+    }
+};
+
 const openDraftPreview = (draft) => {
     if (draft.kind === 'file') {
         if (draft.mediaKind === 'image') {
-            const imgs = state.drafts.filter((d) => d.kind === 'file' && d.mediaKind === 'image' && (state.showExpired || !isExpired(d)));
+            const imgs = state.drafts.filter((d) => d.kind === 'file' && d.mediaKind === 'image' && (d.id === draft.id || state.showExpired || !isExpired(d)));
             return openImageGallery(imgs, Math.max(0, imgs.findIndex((i) => i.id === draft.id)));
         }
         if (draft.mediaKind === 'video') return vp.open(draft);
         if (draft.mediaKind === 'pdf') return reader.openModal(draft);
         if (draft.mediaKind === 'code' || draft.mediaKind === 'csv') {
             const exp = fmtExpiry(draft.expiresAt);
+            const abort = new AbortController();
+            let loadedText = '';
             const m = ui.modal.open({
                 title: draft.title,
                 subtitle: `${fmtSize(draft.size)} · ${fmtAge(draft.createdAt)}`,
@@ -879,10 +949,38 @@ const openDraftPreview = (draft) => {
                 tone: fileMetaIcon(draft)[1],
                 size: 'lg',
                 body: `${exp ? `<div class="mb-3 flex justify-end">${ui.chip(exp.label, { icon: 'clock', tone: exp.tone, tip: exp.tip })}</div>` : ''}
-                    <div class="group relative"><pre data-scroll data-scroll-cue class="${ui.cls.well} overflow-auto p-4 font-mono text-xs leading-relaxed text-text">${ui.esc(draft.content || '')}</pre><span class="absolute top-2 right-2 ${ui.cls.reveal}">${ui.iconButton('copy', { tip: 'Copy', size: 'sm', variant: 'secondary', attrs: `data-action="copy-text" data-id="${ui.esc(draft.id)}"` })}</span></div>`,
+                    <div data-file-body class="group relative">
+                        <div data-file-loading class="flex min-h-40 items-center justify-center rounded-2xl bg-base text-overlay1">${ui.spinner('size-5')}</div>
+                        <pre data-file-pre data-scroll data-scroll-cue hidden class="${ui.cls.well} overflow-auto p-4 font-mono text-xs leading-relaxed text-text"></pre>
+                        <span data-file-copy hidden class="absolute top-2 right-2 ${ui.cls.reveal}">${ui.iconButton('copy', { tip: 'Copy', size: 'sm', variant: 'secondary', attrs: 'data-copy-file' })}</span>
+                    </div>`,
                 footer: `${ui.button('Copy link', { icon: 'link-2', variant: 'ghost', action: 'copy-url', attrs: `data-url="${ui.esc(`${location.origin}/download/${draft.id}`)}"` })}<a href="/download/${ui.esc(draft.id)}" download class="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-mauve px-4 text-sm font-medium text-crust transition-colors hover:bg-mauve/85 in-[.light]:bg-mauve/75 ${ui.cls.focus}"><i data-icon="download" class="size-4"></i><span>Download</span></a>`,
+                onClose: () => abort.abort(),
             });
-            ui.icons(m.el);
+            m.el.addEventListener('click', (e) => {
+                const copyBtn = e.target.closest('[data-copy-file]');
+                if (copyBtn) ui.copy(loadedText, copyBtn);
+            });
+            fetch(`/download/${encodeURIComponent(draft.id)}`, { signal: abort.signal })
+                .then(async (res) => {
+                    if (!res.ok) throw new Error(`Failed to load file (${res.status})`);
+                    return res.text();
+                })
+                .then((text) => {
+                    if (!m.el.isConnected) return;
+                    loadedText = text;
+                    m.el.querySelector('[data-file-loading]').hidden = true;
+                    const pre = m.el.querySelector('[data-file-pre]');
+                    pre.textContent = text;
+                    pre.hidden = false;
+                    m.el.querySelector('[data-file-copy]').hidden = false;
+                })
+                .catch((err) => {
+                    if (err.name === 'AbortError' || !m.el.isConnected) return;
+                    const box = m.el.querySelector('[data-file-body]');
+                    box.innerHTML = ui.empty({ icon: 'file-x', title: 'Could not preview file', hint: ui.esc(err.message), fill: false });
+                    ui.icons(box);
+                });
             return;
         }
         window.location.href = `/download/${encodeURIComponent(draft.id)}`;
@@ -901,14 +999,16 @@ const openDraftPreview = (draft) => {
             ${ui.segmented({ name: 'snippet-view-mode', value: 'rendered', options: [{ value: 'rendered', label: 'Rendered', icon: 'eye' }, { value: 'source', label: 'Source', icon: 'code' }] })}
             ${exp ? ui.chip(exp.label, { icon: 'clock', tone: exp.tone, tip: exp.tip }) : ''}
         </div>
-        <article data-snippet-rendered class="markdown-body rounded-2xl bg-base p-5"></article>
-        <pre data-snippet-source data-scroll data-scroll-cue hidden class="${ui.cls.well} overflow-auto p-5 font-mono text-xs leading-relaxed text-text">${ui.esc(draft.content)}</pre>`,
+        <article data-snippet-rendered class="markdown-body"></article>
+        <pre data-snippet-source data-scroll data-scroll-cue hidden class="${ui.cls.well} overflow-auto p-5 font-mono text-xs leading-relaxed text-text"><code class="hljs"></code></pre>`,
         footer: `${ui.button('Delete', { icon: 'trash-2', variant: 'danger', attrs: 'data-modal-delete' })}${ui.button('Copy', { icon: 'copy', variant: 'secondary', attrs: 'data-modal-copy' })}${ui.button('Edit', { icon: 'pencil', variant: 'primary', attrs: 'data-modal-edit' })}`,
     });
 
     const renderedEl = m.el.querySelector('[data-snippet-rendered]');
     const sourceEl = m.el.querySelector('[data-snippet-source]');
-    md.render(renderedEl, draft.content, { draftId: draft.id, mermaidOn: true });
+    md.render(renderedEl, draft.content, { draftId: draft.id, mermaidOn: true }).then(() => {
+        if (m.el.isConnected) renderSnippetSource(sourceEl, draft.content);
+    });
 
     m.el.addEventListener('ui-change', (e) => {
         if (e.detail.name !== 'snippet-view-mode') return;
@@ -919,7 +1019,7 @@ const openDraftPreview = (draft) => {
     m.el.addEventListener('click', async (e) => {
         if (e.target.closest('[data-modal-copy]')) {
             await ui.copy(draft.content);
-            ui.toast('Snippet copied', { tone: 'green', icon: 'circle-check' });
+            ui.toast('Snippet copied', { kind: 'success' });
         } else if (e.target.closest('[data-modal-edit]')) {
             m.close();
             openSnippetModal(draft);
@@ -931,7 +1031,7 @@ const openDraftPreview = (draft) => {
 };
 
 const openSnippetModal = (draft) => {
-    const presetInit = draft.expiresAt ? 'custom' : (state.settings.defaultExpiry || 'never');
+    const presetInit = draft.expiresAt ? 'custom' : 'never';
     const customDate = draft.expiresAt ? ui.ymd(new Date(draft.expiresAt)) : '';
     const customTime = draft.expiresAt ? new Date(draft.expiresAt).toTimeString().slice(0, 5) : '';
 
@@ -959,21 +1059,22 @@ const openSnippetModal = (draft) => {
         e.preventDefault();
         const contentEl = form.querySelector('[data-name="draft-content"]');
         const content = contentEl.value.trim();
-        if (!content) return ui.invalid(contentEl, 'Write some content for this snippet');
+        if (!content) {
+            ui.invalid(contentEl, 'Write some content for this snippet');
+            return contentEl.focus();
+        }
         const title = form.querySelector('[data-name="draft-title"]').value.trim();
         const color = form.querySelector('[data-name="draft-color"]').dataset.value;
-        try {
+        await submitFormModal(m, async () => {
             await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ title: title || draft.title, content, color, expiresAt: readExpiry().iso }),
             });
             m.close();
-            ui.toast('Snippet updated', { tone: 'green', icon: 'circle-check' });
+            ui.toast('Snippet updated', { kind: 'success' });
             await pages.dashboard.load();
-        } catch (err) {
-            ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
-        }
+        });
     });
 };
 
@@ -990,18 +1091,24 @@ const openRenameModal = (draft) => {
     const input = m.el.querySelector('[data-name="rename-val"]');
     requestAnimationFrame(() => input.select());
     m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
+    m.el.addEventListener('input', (e) => { if (e.target.getAttribute('aria-invalid') === 'true') ui.invalid(e.target); });
     m.el.querySelector('form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const title = input.value.trim();
-        if (!title) return ui.invalid(input, 'Enter a name');
-        await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title }),
+        if (!title) {
+            ui.invalid(input, 'Enter a name');
+            return input.focus();
+        }
+        await submitFormModal(m, async () => {
+            await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title }),
+            });
+            m.close();
+            ui.toast('Renamed', { kind: 'success' });
+            await pages.dashboard.load();
         });
-        m.close();
-        ui.toast('Renamed', { tone: 'green', icon: 'circle-check' });
-        await pages.dashboard.load();
     });
 };
 
@@ -1014,21 +1121,23 @@ const openExpiryModal = (draft) => {
         subtitle: ui.esc(draft.title),
         icon: 'clock',
         size: 'md',
-        body: `<form id="expiry-form" class="pt-1">${ui.field('Auto-delete after', expiryControlHtml('edit-exp', { preset: presetInit, customDate, customTime }), { group: true })}</form>`,
+        body: `<form id="expiry-form" novalidate class="pt-1">${ui.field('Auto-delete after', expiryControlHtml('edit-exp', { preset: presetInit, customDate, customTime }), { group: true })}</form>`,
         footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Update expiry', { variant: 'primary', type: 'submit', attrs: 'form="expiry-form"' })}`,
     });
     const read = bindExpiryControl(m.el, 'edit-exp');
     m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
     m.el.querySelector('form').addEventListener('submit', async (e) => {
         e.preventDefault();
-        await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ expiresAt: read().iso }),
+        await submitFormModal(m, async () => {
+            await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ expiresAt: read().iso }),
+            });
+            m.close();
+            ui.toast('Expiration updated', { kind: 'success' });
+            await pages.dashboard.load();
         });
-        m.close();
-        ui.toast('Expiration updated', { tone: 'green', icon: 'circle-check' });
-        await pages.dashboard.load();
     });
 };
 
@@ -1041,10 +1150,14 @@ const deleteDraft = async (draft) => {
         icon: 'trash-2',
     });
     if (!ok) return;
-    await api(`/api/drafts/${encodeURIComponent(draft.id)}`, { method: 'DELETE' });
-    state.selected.delete(draft.id);
-    ui.toast('Deleted', { tone: 'red', icon: 'trash-2' });
-    await pages.dashboard.load();
+    try {
+        await api(`/api/drafts/${encodeURIComponent(draft.id)}`, { method: 'DELETE' });
+        state.selected.delete(draft.id);
+        ui.toast('Deleted', { icon: 'trash-2' });
+        await pages.dashboard.load();
+    } catch (err) {
+        ui.toast(err.message, { kind: 'error' });
+    }
 };
 
 const allResourcePaths = () => [...new Set(state.links.flatMap((l) => (l.path || []).map((_, i) => l.path.slice(0, i + 1).join('/'))))].sort((a, b) => a.localeCompare(b));
@@ -1067,9 +1180,9 @@ const openResourceModal = (link = null) => {
         icon: editing ? 'pencil' : 'plus',
         size: 'md',
         body: `<form id="res-form" novalidate class="grid gap-4 pt-1 sm:grid-cols-2">
-            <div class="sm:col-span-2">${ui.field('URL', ui.input({ name: 'res-url', type: 'url', icon: 'globe', value: link?.url || '', placeholder: 'https://example.com', attrs: 'autofocus' }))}</div>
+            <div class="sm:col-span-2">${ui.field('URL', ui.input({ name: 'res-url', type: 'url', icon: 'globe', mono: true, value: link?.url || '', placeholder: 'https://example.com', attrs: 'autofocus' }))}</div>
             ${ui.field('Name', ui.input({ name: 'res-name', value: link?.name || '', placeholder: 'Optional - defaults to URL' }))}
-            ${ui.field('Path', ui.input({ name: 'res-path', icon: 'folder', value: initialPath, placeholder: 'e.g. Dev/Go', attrs: 'role="combobox" aria-autocomplete="list" aria-expanded="false"' }))}
+            ${ui.field('Path', ui.input({ name: 'res-path', icon: 'folder', mono: true, value: initialPath, placeholder: 'e.g. Dev/Go', attrs: 'role="combobox" aria-autocomplete="list" aria-expanded="false"' }))}
             <div class="sm:col-span-2">${ui.field('Description', ui.textarea({ name: 'res-desc', value: link?.description || '', rows: 3, placeholder: 'Short notes about this resource' }))}</div>
         </form>`,
         footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button(editing ? 'Save resource' : 'Add resource', { icon: editing ? 'check' : 'plus', variant: 'primary', type: 'submit', attrs: 'form="res-form"' })}`,
@@ -1101,6 +1214,7 @@ const openResourceModal = (link = null) => {
             const el = document.createElement('ul');
             el.setAttribute('role', 'listbox');
             el.dataset.pathAc = '';
+            el.dataset.scroll = '';
             el.className = 'fixed z-[75] max-h-56 overflow-y-auto rounded-2xl bg-mantle p-1.5 ring-1 ring-surface1 [animation:pop-in_.12s_ease-out]';
             ui.layer().appendChild(el);
             const place = () => {
@@ -1190,23 +1304,24 @@ const openResourceModal = (link = null) => {
         e.preventDefault();
         const urlEl = form.querySelector('[data-name="res-url"]');
         const rawUrl = urlEl.value.trim();
-        if (!/^https?:\/\/.+/i.test(rawUrl)) return ui.invalid(urlEl, 'Enter a valid http:// or https:// URL');
+        if (!/^https?:\/\/.+/i.test(rawUrl)) {
+            ui.invalid(urlEl, 'Enter a valid http:// or https:// URL');
+            return urlEl.focus();
+        }
         const name = form.querySelector('[data-name="res-name"]').value.trim() || rawUrl;
         const path = pathInput.value.split('/').map((s) => s.trim()).filter(Boolean);
         const description = form.querySelector('[data-name="res-desc"]').value.trim();
         const payload = { url: rawUrl, name, description, path: path.length ? path : ['Uncategorized'] };
-        try {
+        await submitFormModal(m, async () => {
             await api(editing ? `/api/links/${encodeURIComponent(link.id)}` : '/api/links', {
                 method: editing ? 'PUT' : 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
             });
             m.close();
-            ui.toast(editing ? 'Resource updated' : 'Resource added', { tone: 'green', icon: 'circle-check' });
+            ui.toast(editing ? 'Resource updated' : 'Resource added', { kind: 'success' });
             await pages.resources.load();
-        } catch (err) {
-            ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
-        }
+        });
     });
 };
 
@@ -1234,7 +1349,6 @@ const pages = {
         root: null,
         ro: null,
         cols: 0,
-        renderSeq: 0,
 
         render() {
             const bar = `<div data-bar class="mb-4 flex shrink-0 flex-wrap items-center gap-2.5">
@@ -1265,7 +1379,7 @@ const pages = {
                         ],
                     })}
                     ${ui.iconButton('square-check', { tip: 'Select', pressed: state.selecting, action: 'drafts-select-mode' })}
-                    <span class="lg:hidden"><button type="button" data-action="tasks-toggle" aria-label="Tasks" data-tip="Tasks" class="relative inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-surface0 text-text transition-colors hover:bg-surface1 ${ui.cls.focus}"><i data-icon="list-todo" class="size-4"></i><span data-tasks-badge hidden class="absolute -top-1 -right-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mauve px-1 font-mono text-[10px] font-semibold text-crust tabular-nums"></span></button></span>
+                    <span class="relative inline-flex lg:hidden">${ui.iconButton('list-todo', { tip: 'Tasks', variant: 'secondary', action: 'tasks-toggle' })}<span data-tasks-badge hidden class="pointer-events-none absolute -top-1 -right-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mauve px-1 font-mono text-[10px] font-semibold text-crust tabular-nums"></span></span>
                 </span>
             </div>`;
             const expiry = state.composerExpiry ?? state.settings.defaultExpiry;
@@ -1273,8 +1387,8 @@ const pages = {
             const captureDeck = `<div data-capture-deck class="flex flex-col gap-4">
                 <form data-composer data-drop data-name="composer-drop" data-multiple data-cursor="text" novalidate class="cursor-text overflow-hidden rounded-3xl bg-mantle ring-2 ring-inset ring-transparent transition-[box-shadow,background-color] focus-within:ring-mauve/40 data-[over=true]:bg-mauve/10 data-[over=true]:ring-mauve/40">
                     <div data-composer-tint class="flex flex-col p-3.5 transition-colors ${colorTint}">
-                        <input type="text" name="composer-title" data-composer-title placeholder="Title (optional)" spellcheck="false" autocomplete="off" class="w-full bg-transparent px-1.5 py-0.5 font-display text-[15px] font-medium text-text placeholder:text-overlay0 outline-none pointer-coarse:text-[16px]">
-                        <textarea name="composer" data-composer-text data-scroll rows="2" spellcheck="false" placeholder="Write Markdown, paste text or files, or - [ ] checklist..." class="mt-1 max-h-56 min-h-[3.5rem] w-full resize-none bg-transparent px-1.5 py-0.5 text-sm leading-relaxed text-text placeholder:text-overlay0 outline-none pointer-coarse:text-[16px]"></textarea>
+                        <input type="text" name="composer-title" data-composer-title placeholder="Title (optional)" autocomplete="off" class="w-full bg-transparent px-1.5 py-0.5 font-display text-[16px] font-medium text-text placeholder:text-overlay0 outline-none pointer-coarse:text-[16px]">
+                        <textarea name="composer" data-composer-text data-scroll rows="2" placeholder="Write Markdown, paste text or files, or - [ ] checklist..." class="mt-1 max-h-56 min-h-14 w-full resize-none bg-transparent px-1.5 py-0.5 text-sm leading-relaxed text-text placeholder:text-overlay0 outline-none pointer-coarse:text-[16px]"></textarea>
                         <footer class="mt-2.5 flex items-center gap-1.5">
                             <span class="inline-flex 2xl:hidden">${ui.button('Upload', { icon: 'upload', variant: 'ghost', size: 'sm', collapse: true, attrs: 'data-ui="file"' })}<input type="file" hidden multiple name="composer-files" data-file="composer-files"></span>
                             <button type="button" data-action="composer-color" data-tip="Card color" aria-label="Card color" class="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-overlay1 transition-colors hover:bg-surface0 hover:text-text ${ui.cls.focus}"><span data-composer-dot class="size-3.5 rounded-full ${state.composerColor === 'neutral' ? 'bg-surface2 ring-1 ring-overlay0' : `bg-${state.composerColor}`}"></span></button>
@@ -1303,7 +1417,7 @@ const pages = {
                         </div>
                     </div>
                     <div data-tasks-backdrop class="fixed inset-0 z-30 hidden bg-crust/70 lg:hidden"></div>
-                    <aside data-tasks-panel class="flex min-h-0 flex-col rounded-3xl bg-mantle lg:w-80 xl:w-[21rem] lg:shrink-0 max-lg:fixed max-lg:inset-y-3 max-lg:right-3 max-lg:z-40 max-lg:w-[min(21rem,calc(100vw-2rem))] max-lg:translate-x-[120%] max-lg:transition-transform">
+                    <aside data-tasks-panel class="flex min-h-0 flex-col rounded-3xl bg-mantle lg:w-80 xl:w-84 lg:shrink-0 max-lg:fixed max-lg:inset-y-3 max-lg:right-3 max-lg:z-40 max-lg:w-[min(21rem,calc(100vw-2rem))] max-lg:translate-x-[120%] max-lg:transition-transform">
                         <header class="flex min-h-8 shrink-0 items-center gap-2 px-4 pt-4 pb-2.5">
                             <i data-icon="list-todo" class="size-4 shrink-0 text-mauve"></i>
                             <h2 class="font-display text-[16px] font-medium leading-none text-text">Tasks</h2>
@@ -1312,7 +1426,7 @@ const pages = {
                             <span class="inline-flex items-center lg:hidden">${ui.iconButton('x', { tip: 'Close tasks', size: 'sm', action: 'tasks-close' })}</span>
                         </header>
                         <form data-task-form class="flex shrink-0 items-center gap-1.5 px-3 pb-2">
-                            <input type="text" name="task-new" data-task-input placeholder="Add a task..." spellcheck="false" autocomplete="off" class="${ui.cls.input} flex-1 py-2">
+                            <input type="text" name="task-new" data-task-input placeholder="Add a task..." autocomplete="off" class="${ui.cls.input} flex-1 py-2">
                             ${ui.iconButton('plus', { tip: 'Add task', variant: 'secondary', size: 'md', action: 'task-submit' })}
                         </form>
                         <div data-scroll="lane" data-tasks-list class="min-h-0 flex-1 overflow-y-auto px-2 pb-3"></div>
@@ -1404,7 +1518,7 @@ const pages = {
                         select.dataset.value = back;
                         select.querySelector('[data-select-label]').textContent = state.composerISO ? shortDate(state.composerISO) : EXPIRY_OPTIONS.find((o) => o.value === back).label;
                     }
-                } else if (e.detail.name === 'global-drop' || e.detail.name === 'composer-files' || e.detail.name === 'composer-drop') {
+                } else if (e.detail.name === 'global-drop' || e.detail.name === 'composer-drop') {
                     await pages.dashboard.upload(e.detail.value);
                 }
             });
@@ -1437,24 +1551,34 @@ const pages = {
                 const content = text.value.trim();
                 if (!content) return text.focus();
                 const title = titleInput.value.trim();
-                await api('/api/drafts', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        kind: 'snippet',
-                        title,
-                        content,
-                        color: state.composerColor,
-                        expiresAt: pages.dashboard.composerISO(),
-                    }),
-                });
-                titleInput.value = '';
-                text.value = '';
-                state.composerColor = 'neutral';
-                pages.dashboard.syncComposerColor();
-                grow();
-                ui.toast('Snippet saved', { tone: 'green', icon: 'circle-check' });
-                await pages.dashboard.load();
+                const go = composer.querySelector('[type="submit"]');
+                if (go) go.disabled = true;
+                ui.cursor.busy(true);
+                try {
+                    await api('/api/drafts', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            kind: 'snippet',
+                            title,
+                            content,
+                            color: state.composerColor,
+                            expiresAt: pages.dashboard.composerISO(),
+                        }),
+                    });
+                    titleInput.value = '';
+                    text.value = '';
+                    state.composerColor = 'neutral';
+                    pages.dashboard.syncComposerColor();
+                    grow();
+                    ui.toast('Snippet saved', { kind: 'success' });
+                    await pages.dashboard.load();
+                } catch (err) {
+                    ui.toast(err.message, { kind: 'error' });
+                } finally {
+                    if (go) go.disabled = false;
+                    ui.cursor.busy(false);
+                }
             });
 
             const taskForm = el.querySelector('[data-task-form]');
@@ -1463,14 +1587,18 @@ const pages = {
                 e.preventDefault();
                 const value = taskInput.value.trim();
                 if (!value) return taskInput.focus();
-                taskInput.value = '';
-                const created = await api('/api/tasks', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ text: value }),
-                });
-                state.tasks.unshift(created);
-                pages.dashboard.drawTasks();
+                try {
+                    const created = await api('/api/tasks', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text: value }),
+                    });
+                    taskInput.value = '';
+                    state.tasks.unshift(created);
+                    pages.dashboard.drawTasks();
+                } catch (err) {
+                    ui.toast(err.message, { kind: 'error' });
+                }
             });
 
             document.addEventListener('paste', async (e) => {
@@ -1494,6 +1622,7 @@ const pages = {
                     syncTasksDrawer();
                     return;
                 }
+                if (e.key !== '/' && e.key !== 'n') return;
                 if (e.metaKey || e.ctrlKey || e.altKey || ui.modal.stack.length || e.target.closest?.(TEXT_FIELD)) return;
                 if (e.key === '/') {
                     e.preventDefault();
@@ -1572,9 +1701,9 @@ const pages = {
             ui.cursor.progress(true);
             try {
                 await api('/api/drafts', { method: 'POST', body: form });
-                ui.toast(`Uploaded ${files.length} file${files.length > 1 ? 's' : ''}`, { tone: 'green', icon: 'file-check' });
+                ui.toast(`Uploaded ${files.length} file${files.length > 1 ? 's' : ''}`, { kind: 'success', icon: 'file-check' });
             } catch (err) {
-                ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
+                ui.toast(err.message, { kind: 'error' });
             } finally {
                 ui.cursor.progress(false);
             }
@@ -1667,7 +1796,7 @@ const pages = {
                         <header class="flex items-center gap-1 pt-3.5 pr-2.5 pl-4 pb-1">
                             <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-0.5 text-left ${ui.cls.focus}">
                                 ${marker}
-                                <span data-tip="${ui.esc(d.title)}" data-tip-truncate class="truncate font-display text-[15px] font-medium text-text transition-colors hover:text-mauve">${ui.esc(d.title)}</span>
+                                <span data-tip="${ui.esc(d.title)}" data-tip-truncate class="truncate font-display text-[16px] font-medium text-text transition-colors hover:text-mauve">${ui.esc(d.title)}</span>
                             </button>
                             <span class="flex shrink-0 items-center">${pages.dashboard.actionsFor(d)}</span>
                         </header>
@@ -1685,12 +1814,10 @@ const pages = {
             if (d.mediaKind === 'image' || d.mediaKind === 'video') {
                 const media = d.mediaKind === 'image'
                     ? `<img src="${ui.esc(d.src)}" alt="" draggable="false" class="h-44 w-full object-cover">`
-                    : `${d.poster
-                        ? `<img src="${ui.esc(d.poster)}" alt="" draggable="false" class="h-44 w-full object-cover">`
-                        : `<video data-video-thumb src="${ui.esc(d.src)}#t=0.1" muted playsinline preload="metadata" class="pointer-events-none h-44 w-full object-cover"></video>`}
-                       <span class="dark absolute bottom-2.5 left-2.5 flex h-7 items-center gap-1.5 rounded-full bg-crust/80 px-2.5 font-mono text-[11px] text-text tabular-nums">${fillIcon('play', 'size-3')}<span data-video-dur>${d.duration ? ui.clock(d.duration) : 'Video'}</span></span>`;
+                    : `<video data-video-thumb src="${ui.esc(d.src)}#t=0.1" muted playsinline preload="metadata" class="pointer-events-none h-44 w-full object-cover"></video>
+                       <span class="dark absolute bottom-2.5 left-2.5 flex h-7 items-center gap-1.5 rounded-full bg-crust/80 px-2.5 font-mono text-[11px] text-text tabular-nums">${fillIcon('play', 'size-3')}<span data-video-dur>Video</span></span>`;
                 return `<article data-draft-card="${id}" class="flex flex-col overflow-hidden rounded-3xl bg-mantle ${ring} ${dim}">
-                    <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="relative block h-44 w-full overflow-hidden bg-crust text-left ${ui.cls.focus}">${media}</button>
+                    <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="relative block h-44 w-full overflow-hidden bg-base text-left ${ui.cls.focus}">${media}</button>
                     <footer class="flex items-center gap-1 py-3 pr-2.5 pl-4">
                         <div class="min-w-0 flex-1">
                             <h3 class="flex items-center gap-1.5 text-sm font-medium text-text">${d.pinned ? '<i data-icon="pin" class="size-3.5 shrink-0 text-mauve"></i>' : ''}<span data-tip="${ui.esc(d.title)}" data-tip-truncate class="truncate">${ui.esc(d.title)}</span></h3>
@@ -1701,33 +1828,13 @@ const pages = {
                 </article>`;
             }
 
-            if (d.mediaKind === 'code' || d.mediaKind === 'csv') {
-                const [ic, tone] = fileMetaIcon(d);
-                const snippet = String(d.content || '').split('\n').slice(0, 4).join('\n');
-                return `<article data-draft-card="${id}" class="flex flex-col overflow-hidden rounded-3xl bg-mantle ${ring} ${dim}">
-                    <header class="flex items-center gap-1 pt-3.5 pr-2.5 pl-4 pb-2">
-                        <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left ${ui.cls.focus}">
-                            ${ui.tile(ic, tone, 'sm')}
-                            <span data-tip="${ui.esc(d.title)}" data-tip-truncate class="min-w-0 flex-1 truncate text-sm font-medium text-text transition-colors hover:text-mauve">${ui.esc(d.title)}</span>
-                        </button>
-                        <span class="flex shrink-0 items-center">${pages.dashboard.actionsFor(d)}</span>
-                    </header>
-                    ${snippet ? `<div data-action="draft-open" data-id="${id}" class="cursor-pointer px-4 pb-2"><pre class="max-h-24 overflow-hidden rounded-2xl bg-base px-3 py-2.5 font-mono text-[11px] leading-relaxed text-subtext1">${ui.esc(snippet)}</pre></div>` : ''}
-                    <footer class="flex items-center justify-between gap-2 px-4 pt-0.5 pb-3.5 text-xs text-overlay1 tabular-nums">
-                        <span>${fmtSize(d.size)} · ${fmtAge(d.updatedAt || d.createdAt)}</span>
-                        ${expirySpan}
-                    </footer>
-                </article>`;
-            }
-
             const [ic, tone] = fileMetaIcon(d);
-            const extra = d.mediaKind === 'pdf' && d.pages ? `${d.pages}p · ` : '';
             return `<article data-draft-card="${id}" class="flex items-center gap-2 overflow-hidden rounded-3xl bg-mantle py-3.5 pr-2.5 pl-4 ${ring} ${dim}">
                 <button type="button" aria-label="Open ${ui.esc(d.title)}" data-action="draft-open" data-id="${id}" class="flex min-w-0 flex-1 items-center gap-3 rounded-2xl text-left ${ui.cls.focus}">
                     ${ui.tile(ic, tone, 'md')}
                     <span class="min-w-0 flex-1">
                         <span class="flex items-center gap-1.5 text-sm font-medium text-text">${d.pinned ? '<i data-icon="pin" class="size-3.5 shrink-0 text-mauve"></i>' : ''}<span data-tip="${ui.esc(d.title)}" data-tip-truncate class="${ui.cls.rowText}">${ui.esc(d.title)}</span></span>
-                        <span class="mt-0.5 block truncate text-xs text-overlay1 tabular-nums">${extra}${fmtSize(d.size)} · ${fmtAge(d.updatedAt || d.createdAt)}${exp ? ` · ${expirySpan}` : ''}</span>
+                        <span class="mt-0.5 block truncate text-xs text-overlay1 tabular-nums">${fmtSize(d.size)} · ${fmtAge(d.updatedAt || d.createdAt)}${exp ? ` · ${expirySpan}` : ''}</span>
                     </span>
                 </button>
                 <span class="flex shrink-0 items-center">${pages.dashboard.actionsFor(d)}</span>
@@ -1822,14 +1929,9 @@ const pages = {
                 }, { once: true });
             });
 
-            const seq = ++pages.dashboard.renderSeq;
-            const snippets = rendered.filter((d) => d.kind === 'snippet');
-            Promise.all(snippets.map((d) => {
+            rendered.filter((d) => d.kind === 'snippet').forEach((d) => {
                 const box = host.querySelector(`[data-md-card="${CSS.escape(d.id)}"]`);
-                if (!box) return null;
-                return md.render(box, d.content, { draftId: d.id, compact: true, mermaidOn: false });
-            })).then(() => {
-                if (seq !== pages.dashboard.renderSeq) return;
+                if (box) md.render(box, d.content, { draftId: d.id, compact: true, mermaidOn: false });
             });
         },
 
@@ -1862,7 +1964,7 @@ const pages = {
                     <span class="grid size-5 place-items-center rounded-full transition-colors ${t.done ? 'bg-green text-crust' : 'bg-surface1 group-hover/check:bg-surface2'}">${t.done ? '<i data-icon="check" class="size-3.5" stroke-width="3"></i>' : ''}</span>
                 </button>
                 <span class="min-w-0 flex-1 text-sm leading-5 break-words ${t.done ? 'text-overlay0 line-through' : 'text-text'}">${ui.esc(t.text)}</span>
-                <button type="button" aria-label="Delete task" data-tip="Delete" data-action="task-delete" data-id="${ui.esc(t.id)}" class="-my-1.5 -mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-overlay1 transition-colors hover:bg-red/15 hover:text-red ${ui.cls.focus}"><i data-icon="x" class="size-3.5"></i></button>
+                <span class="-my-1.5 -mr-1.5 inline-flex shrink-0">${ui.iconButton('x', { tip: 'Delete task', size: 'sm', variant: 'danger', action: 'task-delete', attrs: `data-id="${ui.esc(t.id)}"` })}</span>
             </li>`;
 
             const dividerRow = open.length && done.length ? '<li aria-hidden="true" class="mx-2.5 my-1.5 h-px bg-surface0"></li>' : '';
@@ -1901,7 +2003,7 @@ const pages = {
                                     { value: 'all', label: 'All health', icon: 'list-filter' },
                                     { value: 'healthy', label: 'Healthy', dot: 'green' },
                                     { value: 'unhealthy', label: 'Unhealthy', dot: 'red' },
-                                    { value: 'pending', label: 'Pending', dot: 'overlay0' },
+                                    { value: 'unknown', label: 'Pending', dot: 'overlay0' },
                                 ],
                             })}
                             ${ui.button('Add resource', { icon: 'plus', variant: 'primary', size: 'sm', collapse: true, action: 'res-new' })}
@@ -2031,7 +2133,7 @@ const pages = {
             const list = state.links.filter((l) => {
                 const pathStr = (l.path || ['Uncategorized']).join('/');
                 if (!q && state.resPath && pathStr !== state.resPath && !pathStr.startsWith(`${state.resPath}/`)) return false;
-                const st = (l.health?.status || 'pending').toLowerCase();
+                const st = (l.health?.status || 'unknown').toLowerCase();
                 if (state.resHealth !== 'all' && st !== state.resHealth) return false;
                 if (!q) return true;
                 return `${l.name} ${l.description} ${l.url} ${pathStr}`.toLowerCase().includes(q);
@@ -2052,7 +2154,7 @@ const pages = {
             }
 
             body.innerHTML = `<ul class="flex flex-col gap-0.5">${list.map((l) => {
-                const st = (l.health?.status || 'pending').toLowerCase();
+                const st = (l.health?.status || 'unknown').toLowerCase();
                 const [hIcon, hTone, hTip] = st === 'unhealthy'
                     ? ['triangle-alert', 'text-red', l.health?.error || 'Unhealthy']
                     : st === 'healthy'
@@ -2070,7 +2172,7 @@ const pages = {
                     </a>
                     <span class="shrink-0 font-mono text-xs text-overlay1 max-md:hidden">${ui.esc(hostOf(l.url))}</span>
                     <span class="flex shrink-0 items-center gap-1">
-                        ${ui.iconButton('copy', { tip: 'Copy URL', size: 'sm', action: 'copy-url', attrs: `data-url="${ui.esc(l.url)}"` })}
+                        ${ui.iconButton('copy', { tip: 'Copy URL', size: 'sm', action: 'copy-res-url', attrs: `data-url="${ui.esc(l.url)}"` })}
                         ${ui.iconButton('ellipsis', { tip: 'Actions', size: 'sm', action: 'res-menu', attrs: `data-id="${ui.esc(l.id)}"` })}
                     </span>
                 </li>`;
@@ -2118,11 +2220,24 @@ const pages = {
                 } else if (e.detail.name === 'drawn-pointer') {
                     ui.cursor.set(e.detail.value);
                 } else if (e.detail.name === 'set-expiry') {
+                    const prev = state.settings.defaultExpiry;
                     state.settings.defaultExpiry = e.detail.value;
-                    await api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.settings) });
-                    state.composerExpiry = null;
-                    state.composerISO = null;
-                    ui.toast('Default expiration saved', { tone: 'green', icon: 'circle-check' });
+                    try {
+                        await api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.settings) });
+                        state.composerExpiry = null;
+                        state.composerISO = null;
+                        ui.toast('Default expiration saved', { kind: 'success' });
+                    } catch (err) {
+                        state.settings.defaultExpiry = prev;
+                        const sel = el.querySelector('[data-name="set-expiry"]');
+                        if (sel) {
+                            sel.dataset.value = prev;
+                            const label = EXPIRY_OPTIONS.find((o) => o.value === prev)?.label || prev;
+                            const lbl = sel.querySelector('[data-select-label]');
+                            if (lbl) lbl.textContent = label;
+                        }
+                        ui.toast(err.message, { kind: 'error' });
+                    }
                 } else if (e.detail.name === 'import-drafts' || e.detail.name === 'import-links') {
                     const file = e.detail.value?.[0];
                     if (!file) return;
@@ -2140,9 +2255,9 @@ const pages = {
                         counts();
                         const n = res.imported || 0;
                         const noun = isDrafts ? (n === 1 ? 'snippet' : 'snippets') : (n === 1 ? 'link' : 'links');
-                        ui.toast(`Imported ${n} ${noun}`, { tone: 'green', icon: 'file-check' });
+                        ui.toast(`Imported ${n} ${noun}`, { kind: 'success', icon: 'file-check' });
                     } catch (err) {
-                        ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
+                        ui.toast(err.message, { kind: 'error' });
                     }
                 }
             });
@@ -2152,20 +2267,18 @@ const pages = {
 
 const app = {
     current: null,
-    param: '',
 
     route() {
-        const [name, ...rest] = location.hash.replace(/^#\/?/, '').split('/');
+        const [name] = location.hash.replace(/^#\/?/, '').split('/');
         if (app.current) pages[app.current].leave?.();
         app.current = pages[name] ? name : 'dashboard';
-        app.param = decodeURIComponent(rest.join('/'));
         const old = document.getElementById('view');
         const el = old.cloneNode(false);
         old.replaceWith(el);
         ui.popover.close();
         ui.tooltip.hide();
         el.innerHTML = pages[app.current].render();
-        Promise.resolve(pages[app.current].mount?.(el)).catch((err) => ui.toast(err.message, { tone: 'red', icon: 'circle-alert' }));
+        Promise.resolve(pages[app.current].mount?.(el)).catch((err) => ui.toast(err.message, { kind: 'error' }));
         app.renderNav();
         ui.icons(el);
         ui.cursor.resolveAt();
@@ -2183,6 +2296,7 @@ const app = {
 };
 
 ui.on('md-copy', (b) => ui.copy(b.closest('.group').querySelector('code').textContent, b));
+ui.on('md-retry', (b) => md.mermaid(b.closest('.markdown-body')));
 ui.on('viewer-close', () => ui.modal.stack.at(-1)?.close());
 ui.on('reader-zoom-in', () => reader.view?.increaseScale());
 ui.on('reader-zoom-out', () => reader.view?.decreaseScale());
@@ -2192,7 +2306,6 @@ ui.on('reader-fit', () => {
 ui.on('reader-open', () => window.open(reader.currentSrc, '_blank', 'noopener'));
 ui.on('vp-toggle', () => vp.toggle());
 ui.on('vp-mute', () => { if (vp.el) vp.el.muted = !vp.el.muted; });
-ui.on('vp-captions', () => vp.toggleCaptions());
 ui.on('vp-fullscreen', () => vp.fullscreen());
 ui.on('vp-speed', (b) => {
     if (!vp.el) return;
@@ -2230,24 +2343,45 @@ ui.on('task-submit', () => {
 ui.on('task-toggle', async (b) => {
     const task = state.tasks.find((t) => t.id === b.dataset.id);
     if (!task) return;
-    task.done = !task.done;
+    const prev = task.done;
+    task.done = !prev;
     pages.dashboard.drawTasks();
-    await api(`/api/tasks/${encodeURIComponent(task.id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ done: task.done }),
-    });
+    try {
+        await api(`/api/tasks/${encodeURIComponent(task.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ done: task.done }),
+        });
+    } catch (err) {
+        task.done = prev;
+        pages.dashboard.drawTasks();
+        ui.toast(err.message, { kind: 'error' });
+    }
 });
 ui.on('task-delete', async (b) => {
     const id = b.dataset.id;
+    const prev = state.tasks.slice();
     state.tasks = state.tasks.filter((t) => t.id !== id);
     pages.dashboard.drawTasks();
-    await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    try {
+        await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch (err) {
+        state.tasks = prev;
+        pages.dashboard.drawTasks();
+        ui.toast(err.message, { kind: 'error' });
+    }
 });
 ui.on('tasks-clear-done', async () => {
+    const prev = state.tasks.slice();
     state.tasks = state.tasks.filter((t) => !t.done);
     pages.dashboard.drawTasks();
-    await api('/api/tasks/clear-done', { method: 'POST' });
+    try {
+        await api('/api/tasks/clear-done', { method: 'POST' });
+    } catch (err) {
+        state.tasks = prev;
+        pages.dashboard.drawTasks();
+        ui.toast(err.message, { kind: 'error' });
+    }
 });
 
 ui.on('dash-toggle-expired', () => {
@@ -2258,9 +2392,11 @@ ui.on('dash-toggle-expired', () => {
     }
 });
 
+ui.on('copy-res-url', (b) => ui.copy(b.dataset.url, b));
+
 ui.on('copy-url', async (b) => {
     await ui.copy(b.dataset.url);
-    ui.toast('Direct URL copied', { tone: 'green', icon: 'link-2', timeout: 1800 });
+    ui.toast('Direct URL copied', { kind: 'success', icon: 'link-2', timeout: 1800 });
 });
 
 ui.on('copy-text', (b) => {
@@ -2287,12 +2423,23 @@ ui.on('drafts-select-all', () => {
 
 ui.on('drafts-bulk-zip', async () => {
     const ids = [...state.selected];
-    const res = await fetch('/api/drafts/zip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
-    const blob = await res.blob();
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'shared-bundle.zip' });
-    a.click();
-    URL.revokeObjectURL(a.href);
-    ui.toast(`Downloaded ZIP with ${ids.length} item${ids.length > 1 ? 's' : ''}`, { tone: 'green', icon: 'archive' });
+    try {
+        const res = await fetch('/api/drafts/zip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+        if (!res.ok) {
+            const raw = (await res.text()).trim();
+            let msg = raw;
+            try { msg = JSON.parse(raw).error || raw; } catch {}
+            throw new Error(msg || `Download failed (${res.status})`);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = Object.assign(document.createElement('a'), { href: url, download: 'shared-bundle.zip' });
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        ui.toast(`Downloaded ZIP with ${ids.length} item${ids.length > 1 ? 's' : ''}`, { kind: 'success', icon: 'archive' });
+    } catch (err) {
+        ui.toast(err.message, { kind: 'error' });
+    }
 });
 
 ui.on('drafts-bulk-delete', async () => {
@@ -2305,11 +2452,15 @@ ui.on('drafts-bulk-delete', async () => {
         icon: 'trash-2',
     });
     if (!ok) return;
-    await api('/api/drafts/bulk-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
-    state.selected.clear();
-    state.selecting = false;
-    ui.toast(`Deleted ${ids.length} item${ids.length > 1 ? 's' : ''}`, { tone: 'red', icon: 'trash-2' });
-    await pages.dashboard.load();
+    try {
+        await api('/api/drafts/bulk-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+        state.selected.clear();
+        state.selecting = false;
+        ui.toast(`Deleted ${ids.length} item${ids.length > 1 ? 's' : ''}`, { icon: 'trash-2' });
+        await pages.dashboard.load();
+    } catch (err) {
+        ui.toast(err.message, { kind: 'error' });
+    }
 });
 
 ui.on('draft-open', (b, e) => {
@@ -2325,26 +2476,56 @@ ui.on('draft-open', (b, e) => {
     openDraftPreview(d);
 });
 
+const toggleMarkdownCheckbox = (content, targetIdx) => {
+    const lines = String(content || '').split('\n');
+    let fence = '';
+    let idx = 0;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+        if (fenceMatch) {
+            const mark = fenceMatch[1];
+            if (!fence) fence = mark[0].repeat(mark.length);
+            else if (mark[0] === fence[0] && mark.length >= fence.length && line.trim() === mark) fence = '';
+            continue;
+        }
+        if (fence) continue;
+        const m = line.match(/^(\s*[-*+]\s*\[)([ xX])(\])(.*)$/);
+        if (m) {
+            if (idx === targetIdx) {
+                lines[i] = `${m[1]}${m[2].trim() ? ' ' : 'x'}${m[3]}${m[4]}`;
+                break;
+            }
+            idx++;
+        }
+    }
+    return lines.join('\n');
+};
+
 ui.on('draft-task', async (box, e) => {
     e.stopPropagation();
     const d = state.drafts.find((x) => x.id === box.dataset.draftId);
     if (!d) return;
-    const targetIdx = Number(box.dataset.taskIndex);
-    let idx = 0;
-    const updated = d.content.replace(/^(\s*[-*+]\s*\[)([ xX])(\])/gm, (m, pre, ch, post) => {
-        if (idx++ === targetIdx) return `${pre}${ch.trim() ? ' ' : 'x'}${post}`;
-        return m;
-    });
+    const prev = d.content;
+    const updated = toggleMarkdownCheckbox(prev, Number(box.dataset.taskIndex));
+    if (updated === prev) return;
     d.content = updated;
-    await api(`/api/drafts/${encodeURIComponent(d.id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: updated }),
-    });
-    const cardBox = document.querySelector(`[data-md-card="${CSS.escape(d.id)}"]`);
-    if (cardBox) md.render(cardBox, updated, { draftId: d.id, compact: true, mermaidOn: false });
-    const modalBody = document.querySelector('[data-snippet-rendered]');
-    if (modalBody) md.render(modalBody, updated, { draftId: d.id, mermaidOn: true });
+    try {
+        await api(`/api/drafts/${encodeURIComponent(d.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: updated }),
+        });
+        const cardBox = document.querySelector(`[data-md-card="${CSS.escape(d.id)}"]`);
+        if (cardBox) md.render(cardBox, updated, { draftId: d.id, compact: true, mermaidOn: false });
+        const modalBody = document.querySelector('[data-snippet-rendered]');
+        if (modalBody) await md.render(modalBody, updated, { draftId: d.id, mermaidOn: true });
+        const sourceEl = document.querySelector('[data-snippet-source]');
+        if (sourceEl) renderSnippetSource(sourceEl, updated);
+    } catch (err) {
+        d.content = prev;
+        ui.toast(err.message, { kind: 'error' });
+    }
 });
 
 ui.on('draft-menu', (b) => {
@@ -2354,9 +2535,16 @@ ui.on('draft-menu', (b) => {
         d.kind === 'snippet'
             ? { icon: 'pencil', label: 'Edit', onSelect: () => openSnippetModal(d) }
             : { icon: 'pencil', label: 'Rename', onSelect: () => openRenameModal(d) },
-        { icon: 'link-2', label: 'Copy direct URL', onSelect: () => { ui.copy(`${location.origin}/download/${d.id}`); ui.toast('Direct URL copied', { tone: 'green', icon: 'link-2' }); } },
+        { icon: 'link-2', label: 'Copy direct URL', onSelect: () => { ui.copy(`${location.origin}/download/${d.id}`); ui.toast('Direct URL copied', { kind: 'success', icon: 'link-2' }); } },
         { icon: 'clock', label: 'Set expiration', onSelect: () => openExpiryModal(d) },
-        { icon: 'pin', label: d.pinned ? 'Unpin' : 'Pin to top', onSelect: async () => { await api(`/api/drafts/${encodeURIComponent(d.id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned: !d.pinned }) }); await pages.dashboard.load(); } },
+        { icon: 'pin', label: d.pinned ? 'Unpin' : 'Pin to top', onSelect: async () => {
+            try {
+                await api(`/api/drafts/${encodeURIComponent(d.id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned: !d.pinned }) });
+                await pages.dashboard.load();
+            } catch (err) {
+                ui.toast(err.message, { kind: 'error' });
+            }
+        } },
         '-',
         { icon: 'trash-2', label: 'Delete', danger: true, onSelect: () => deleteDraft(d) },
     ];
@@ -2374,11 +2562,11 @@ ui.on('res-menu', (b) => {
             try {
                 const updated = await api(`/api/links/${encodeURIComponent(l.id)}/check`, { method: 'POST' });
                 const h = updated.health || {};
-                if (h.status === 'healthy') ui.toast(`Health check passed (${h.statusCode || 200})`, { tone: 'green', icon: 'circle-check' });
-                else ui.toast(h.error || 'Health check failed', { tone: 'red', icon: 'triangle-alert' });
+                if (h.status === 'healthy') ui.toast(`Health check passed (${h.statusCode || 200})`, { kind: 'success' });
+                else ui.toast(h.error || 'Health check failed', { kind: 'error', icon: 'triangle-alert' });
                 await pages.resources.load({ silent: true });
             } catch (err) {
-                ui.toast(err.message, { tone: 'red', icon: 'circle-alert' });
+                ui.toast(err.message, { kind: 'error' });
             } finally {
                 ui.cursor.progress(false);
             }
@@ -2387,30 +2575,50 @@ ui.on('res-menu', (b) => {
         { icon: 'trash-2', label: 'Delete', danger: true, onSelect: async () => {
             const ok = await ui.confirm({ title: 'Delete resource?', message: `<span class="font-medium text-text">${ui.esc(l.name)}</span> will be removed from Resources.`, confirmLabel: 'Delete', danger: true, icon: 'trash-2' });
             if (!ok) return;
-            await api(`/api/links/${encodeURIComponent(l.id)}`, { method: 'DELETE' });
-            ui.toast('Resource deleted', { tone: 'red', icon: 'trash-2' });
-            await pages.resources.load();
+            try {
+                await api(`/api/links/${encodeURIComponent(l.id)}`, { method: 'DELETE' });
+                ui.toast('Resource deleted', { icon: 'trash-2' });
+                await pages.resources.load();
+            } catch (err) {
+                ui.toast(err.message, { kind: 'error' });
+            }
         } },
     ]);
 });
 
 ui.on('export-drafts', async () => {
-    const data = await api('/api/drafts/export');
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: 'shared-export.json' });
-    a.click();
-    ui.toast('Exported shared-export.json', { tone: 'green', icon: 'download' });
+    try {
+        const data = await api('/api/drafts/export');
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+        const a = Object.assign(document.createElement('a'), { href: url, download: 'shared-export.json' });
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        ui.toast('Exported shared-export.json', { kind: 'success', icon: 'download' });
+    } catch (err) {
+        ui.toast(err.message, { kind: 'error' });
+    }
 });
 
 ui.on('export-links', async () => {
-    const data = await api('/api/links/export');
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: 'resources-export.json' });
-    a.click();
-    ui.toast('Exported resources-export.json', { tone: 'green', icon: 'download' });
+    try {
+        const data = await api('/api/links/export');
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+        const a = Object.assign(document.createElement('a'), { href: url, download: 'resources-export.json' });
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        ui.toast('Exported resources-export.json', { kind: 'success', icon: 'download' });
+    } catch (err) {
+        ui.toast(err.message, { kind: 'error' });
+    }
 });
 
 const connectEvents = () => {
     if (typeof EventSource === 'undefined') return;
     const es = new EventSource('/api/events');
+    const dirty = { reset: false, drafts: false, tasks: false, links: false };
+    const outOfSight = () => document.visibilityState !== 'visible' || ui.modal.stack.length > 0;
+    const refreshSettings = () => api('/api/settings').then((s) => { state.settings = { defaultExpiry: s.defaultExpiry || 'never' }; }).catch(() => {});
+
     const refreshActive = () => {
         if (app.current === 'dashboard') {
             if (state.draftsStatus === 'ready') pages.dashboard.load({ silent: true });
@@ -2419,18 +2627,46 @@ const connectEvents = () => {
             pages.resources.load({ silent: true });
         }
     };
+
+    const flush = () => {
+        if (outOfSight()) return;
+        const { reset, drafts, tasks, links } = dirty;
+        dirty.reset = dirty.drafts = dirty.tasks = dirty.links = false;
+        if (reset) {
+            refreshActive();
+            return;
+        }
+        if (drafts && app.current === 'dashboard' && state.draftsStatus === 'ready') pages.dashboard.load({ silent: true });
+        if (tasks && app.current === 'dashboard') pages.dashboard.loadTasks();
+        if (links && app.current === 'resources' && state.linksStatus === 'ready') pages.resources.load({ silent: true });
+    };
+
+    document.addEventListener('visibilitychange', flush);
+    document.addEventListener('ui-overlay-close', flush);
+
     es.addEventListener('reset', () => {
-        api('/api/settings').then((s) => { state.settings = { defaultExpiry: s.defaultExpiry || 'never' }; }).catch(() => {});
+        refreshSettings();
+        if (outOfSight()) {
+            dirty.reset = true;
+            return;
+        }
         refreshActive();
     });
     es.addEventListener('change', (e) => {
         if (Date.now() - lastLocalWrite < 400) return;
         let scope = '';
         try { scope = JSON.parse(e.data).scope; } catch {}
+        if (scope === 'settings') {
+            refreshSettings();
+            return;
+        }
+        if (outOfSight()) {
+            if (scope === 'drafts' || scope === 'tasks' || scope === 'links') dirty[scope] = true;
+            return;
+        }
         if (scope === 'drafts' && app.current === 'dashboard' && state.draftsStatus === 'ready') pages.dashboard.load({ silent: true });
         else if (scope === 'tasks' && app.current === 'dashboard') pages.dashboard.loadTasks();
         else if (scope === 'links' && app.current === 'resources' && state.linksStatus === 'ready') pages.resources.load({ silent: true });
-        else if (scope === 'settings') api('/api/settings').then((s) => { state.settings = { defaultExpiry: s.defaultExpiry || 'never' }; }).catch(() => {});
     });
 };
 

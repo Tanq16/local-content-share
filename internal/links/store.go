@@ -136,26 +136,29 @@ func (s *Store) Update(id string, in Input) (Link, error) {
 	return cur, nil
 }
 
-func (s *Store) UpdateHealth(id string, health Health, checkedAt time.Time) (Link, error) {
+func (s *Store) UpdateHealth(id, expectedURL string, health Health, checkedAt time.Time) (Link, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	idx := slices.IndexFunc(s.items, func(l Link) bool { return l.ID == id })
 	if idx < 0 {
-		return Link{}, ErrNotFound
+		return Link{}, false, ErrNotFound
 	}
 	next := slices.Clone(s.items)
 	cur := next[idx]
+	if cur.URL != expectedURL {
+		return cur, false, nil
+	}
 	cur.Health = health
 	t := checkedAt.UTC()
 	cur.LastChecked = &t
 	next[idx] = cur
 
 	if err := storage.WriteJSON(s.dir, fileName, next); err != nil {
-		return Link{}, err
+		return Link{}, false, err
 	}
 	s.items = next
-	return cur, nil
+	return cur, true, nil
 }
 
 func (s *Store) Delete(id string) error {

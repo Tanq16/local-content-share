@@ -25,7 +25,7 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	item, err := s.links.Create(body)
 	if err != nil {
 		if errors.Is(err, links.ErrInvalidURL) {
-			respond.Error(w, r, http.StatusBadRequest, err.Error())
+			respond.JSON(w, r, http.StatusBadRequest, map[string]string{"error": err.Error(), "field": "res-url"})
 			return
 		}
 		slog.Error("failed to create link", "err", err)
@@ -48,7 +48,7 @@ func (s *Server) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, links.ErrNotFound):
 			respond.Error(w, r, http.StatusNotFound, "link not found")
 		case errors.Is(err, links.ErrInvalidURL):
-			respond.Error(w, r, http.StatusBadRequest, err.Error())
+			respond.JSON(w, r, http.StatusBadRequest, map[string]string{"error": err.Error(), "field": "res-url"})
 		default:
 			slog.Error("failed to update link", "id", id, "err", err)
 			respond.Error(w, r, http.StatusInternalServerError, "failed to update link")
@@ -82,7 +82,7 @@ func (s *Server) handleCheckLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	health := links.CheckHealth(r.Context(), item.URL)
-	updated, err := s.links.UpdateHealth(id, health, time.Now().UTC())
+	updated, changed, err := s.links.UpdateHealth(id, item.URL, health, time.Now().UTC())
 	if err != nil {
 		if errors.Is(err, links.ErrNotFound) {
 			respond.Error(w, r, http.StatusNotFound, "link not found")
@@ -92,7 +92,9 @@ func (s *Server) handleCheckLink(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, r, http.StatusInternalServerError, "failed to save health check")
 		return
 	}
-	s.broadcast("links")
+	if changed {
+		s.broadcast("links")
+	}
 	respond.JSON(w, r, http.StatusOK, updated)
 }
 

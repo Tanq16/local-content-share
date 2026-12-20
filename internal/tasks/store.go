@@ -11,7 +11,10 @@ import (
 
 const fileName = "tasks.json"
 
-var ErrNotFound = errors.New("task not found")
+var (
+	ErrNotFound  = errors.New("task not found")
+	ErrEmptyText = errors.New("task text is required")
+)
 
 type Task struct {
 	ID   string `json:"id"`
@@ -48,7 +51,7 @@ func (s *Store) List() []Task {
 func (s *Store) Create(text string) (Task, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return Task{}, errors.New("task text is required")
+		return Task{}, ErrEmptyText
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -76,7 +79,7 @@ func (s *Store) Update(id string, text *string, done *bool) (Task, error) {
 	if text != nil {
 		trimmed := strings.TrimSpace(*text)
 		if trimmed == "" {
-			return Task{}, errors.New("task text is required")
+			return Task{}, ErrEmptyText
 		}
 		next[idx].Text = trimmed
 	}

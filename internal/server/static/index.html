@@ -130,6 +130,18 @@
       .mermaid { background-color: var(--ctp-base); padding: 1rem; border-radius: 1rem; margin: 1rem 0; overflow-x: auto; }
       .mermaid > svg { margin-inline: auto; }
       .mermaid:not([data-processed]) { color: transparent; min-height: 6rem; }
+      .mermaid[data-failed] { color: var(--ctp-overlay1); }
+      .mermaid .grid .tick line { stroke: var(--ctp-surface0) !important; stroke-width: 0.5px !important; opacity: 0.5 !important; }
+      .mermaid .grid .tick text { fill: var(--ctp-subtext0) !important; }
+      .mermaid .grid path { stroke: var(--ctp-surface0) !important; stroke-width: 0.5px !important; }
+      .mermaid .section { stroke: none !important; }
+      .mermaid .section0, .mermaid .section2 { fill: var(--ctp-mantle) !important; }
+      .mermaid .section1, .mermaid .section3 { fill: var(--ctp-base) !important; }
+      .mermaid .today { stroke: var(--ctp-red) !important; stroke-width: 2px !important; }
+      .mermaid .taskText { fill: var(--ctp-base) !important; font-size: 0.75em !important; }
+      .mermaid .taskTextOutsideRight, .mermaid .taskTextOutsideLeft { fill: var(--ctp-text) !important; }
+      .mermaid .sectionTitle { fill: var(--ctp-mauve) !important; }
+      .mermaid .titleText { fill: var(--ctp-mauve) !important; }
     </style>
 </head>
 <body class="bg-crust text-subtext0 h-dvh overflow-hidden flex flex-col font-sans antialiased accent-mauve [-webkit-tap-highlight-color:transparent]">

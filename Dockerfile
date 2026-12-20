@@ -24,11 +24,11 @@ WORKDIR /app
 COPY --from=builder /app/local-content-share .
 
 ENV HOME=/data
-VOLUME ["/data"]
+VOLUME ["/config", "/data"]
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget --no-verbose --tries=1 --spider http://localhost:8080/api/health || exit 1
 
 ENTRYPOINT ["./local-content-share"]
-CMD ["-config", "/data", "-listen", "0.0.0.0:8080"]
+CMD ["-config", "/config", "-data", "/data", "-listen", "0.0.0.0:8080"]
