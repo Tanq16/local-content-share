@@ -97,10 +97,21 @@ const describeExpiry = (preset, dateStr, timeStr) => {
     return `Expires ${formatted}`;
 };
 
-let lastLocalWrite = 0;
+const lastLocalWrite = { drafts: 0, tasks: 0, links: 0, settings: 0 };
+
+const scopeForUrl = (url) => {
+    if (url.startsWith('/api/drafts')) return 'drafts';
+    if (url.startsWith('/api/tasks')) return 'tasks';
+    if (url.startsWith('/api/links')) return 'links';
+    if (url.startsWith('/api/settings')) return 'settings';
+    return '';
+};
 
 async function api(url, opts = {}) {
-    if (opts.method && opts.method !== 'GET') lastLocalWrite = Date.now();
+    if (opts.method && opts.method !== 'GET') {
+        const scope = scopeForUrl(url);
+        if (scope) lastLocalWrite[scope] = Date.now();
+    }
     const res = await fetch(url, opts);
     if (!res.ok) {
         const raw = (await res.text()).trim();
@@ -544,7 +555,6 @@ const vp = {
     rates: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
     root: null,
     el: null,
-    item: null,
     idleTimer: 0,
     tap: null,
     tapTimer: 0,
@@ -591,7 +601,6 @@ const vp = {
 
     mount(root, item) {
         vp.root = root;
-        vp.item = item;
         vp.el = root.querySelector('video');
         const v = vp.el;
         const q = (sel) => root.querySelector(sel);
@@ -816,6 +825,7 @@ const state = {
     linksStatus: 'loading',
     linksError: '',
     resPath: '',
+    resOpen: new Set(),
     resQuery: '',
     resHealth: 'all',
 
@@ -849,7 +859,7 @@ const pickExpiryDate = (iso) => new Promise((resolve) => {
 
 const shortDate = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-const pageHead = (title, bar = '') => `<h1 class="mb-3 font-display text-2xl text-text ${pages[app.current].nav ? 'sm:hidden' : ''}">${title}</h1>${bar ? `<div data-bar class="mb-4 flex flex-wrap items-center gap-2.5">${bar}</div>` : ''}`;
+const pageHead = (title) => `<h1 class="mb-3 font-display text-2xl text-text ${pages[app.current].nav ? 'sm:hidden' : ''}">${title}</h1>`;
 
 const expiryControlHtml = (prefix, { preset = 'never', customDate = '', customTime = '' } = {}) => {
     const defDate = customDate || ui.ymd(new Date(Date.now() + 86400e3));
@@ -1017,9 +1027,9 @@ const openDraftPreview = (draft) => {
         sourceEl.hidden = viewMode !== 'source';
     });
     m.el.addEventListener('click', async (e) => {
-        if (e.target.closest('[data-modal-copy]')) {
-            await ui.copy(draft.content);
-            ui.toast('Snippet copied', { kind: 'success' });
+        const copyBtn = e.target.closest('[data-modal-copy]');
+        if (copyBtn) {
+            await ui.copy(draft.content, copyBtn);
         } else if (e.target.closest('[data-modal-edit]')) {
             m.close();
             openSnippetModal(draft);
@@ -1055,6 +1065,12 @@ const openSnippetModal = (draft) => {
     form.addEventListener('input', (e) => {
         if (e.target.getAttribute('aria-invalid') === 'true') ui.invalid(e.target);
     });
+    form.addEventListener('ui-change', (e) => {
+        if (e.detail.name === 'draft-date' || e.detail.name === 'draft-expiry') {
+            const dateBtn = form.querySelector('[data-name="draft-date"]');
+            if (dateBtn?.getAttribute('aria-invalid') === 'true') ui.invalid(dateBtn);
+        }
+    });
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const contentEl = form.querySelector('[data-name="draft-content"]');
@@ -1063,13 +1079,19 @@ const openSnippetModal = (draft) => {
             ui.invalid(contentEl, 'Write some content for this snippet');
             return contentEl.focus();
         }
+        const exp = readExpiry();
+        if (exp.preset === 'custom' && !exp.iso) {
+            const dateBtn = form.querySelector('[data-name="draft-date"]');
+            ui.invalid(dateBtn, 'Choose an expiration date');
+            return dateBtn?.focus();
+        }
         const title = form.querySelector('[data-name="draft-title"]').value.trim();
         const color = form.querySelector('[data-name="draft-color"]').dataset.value;
         await submitFormModal(m, async () => {
             await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ title: title || draft.title, content, color, expiresAt: readExpiry().iso }),
+                body: JSON.stringify({ title: title || draft.title, content, color, expiresAt: exp.iso }),
             });
             m.close();
             ui.toast('Snippet updated', { kind: 'success' });
@@ -1084,11 +1106,11 @@ const openRenameModal = (draft) => {
         icon: 'pencil',
         size: 'sm',
         body: `<form id="rename-form" novalidate class="flex flex-col gap-3 pt-1">
-            ${ui.field('New name', ui.input({ name: 'rename-val', value: draft.title, attrs: 'autofocus' }))}
+            ${ui.field('New name', ui.input({ name: 'draft-title', value: draft.title, attrs: 'autofocus' }))}
         </form>`,
         footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Rename', { variant: 'primary', type: 'submit', attrs: 'form="rename-form"' })}`,
     });
-    const input = m.el.querySelector('[data-name="rename-val"]');
+    const input = m.el.querySelector('[data-name="draft-title"]');
     requestAnimationFrame(() => input.select());
     m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
     m.el.addEventListener('input', (e) => { if (e.target.getAttribute('aria-invalid') === 'true') ui.invalid(e.target); });
@@ -1125,14 +1147,27 @@ const openExpiryModal = (draft) => {
         footer: `${ui.button('Cancel', { variant: 'ghost', attrs: 'data-close' })}${ui.button('Update expiry', { variant: 'primary', type: 'submit', attrs: 'form="expiry-form"' })}`,
     });
     const read = bindExpiryControl(m.el, 'edit-exp');
+    const form = m.el.querySelector('form');
     m.el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) m.close(); });
-    m.el.querySelector('form').addEventListener('submit', async (e) => {
+    form.addEventListener('ui-change', (e) => {
+        if (e.detail.name === 'edit-exp-date' || e.detail.name === 'edit-exp-expiry') {
+            const dateBtn = form.querySelector('[data-name="edit-exp-date"]');
+            if (dateBtn?.getAttribute('aria-invalid') === 'true') ui.invalid(dateBtn);
+        }
+    });
+    form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const exp = read();
+        if (exp.preset === 'custom' && !exp.iso) {
+            const dateBtn = form.querySelector('[data-name="edit-exp-date"]');
+            ui.invalid(dateBtn, 'Choose an expiration date');
+            return dateBtn?.focus();
+        }
         await submitFormModal(m, async () => {
             await api(`/api/drafts/${encodeURIComponent(draft.id)}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ expiresAt: read().iso }),
+                body: JSON.stringify({ expiresAt: exp.iso }),
             });
             m.close();
             ui.toast('Expiration updated', { kind: 'success' });
@@ -1211,11 +1246,14 @@ const openResourceModal = (link = null) => {
             return;
         }
         if (!ac) {
-            const el = document.createElement('ul');
-            el.setAttribute('role', 'listbox');
+            const el = document.createElement('div');
             el.dataset.pathAc = '';
-            el.dataset.scroll = '';
-            el.className = 'fixed z-[75] max-h-56 overflow-y-auto rounded-2xl bg-mantle p-1.5 ring-1 ring-surface1 [animation:pop-in_.12s_ease-out]';
+            el.className = 'fixed z-[75] rounded-2xl bg-mantle p-1.5 ring-1 ring-surface1 [animation:pop-in_.12s_ease-out]';
+            const list = document.createElement('ul');
+            list.setAttribute('role', 'listbox');
+            list.dataset.scroll = '';
+            list.className = 'max-h-56 overflow-y-auto';
+            el.appendChild(list);
             ui.layer().appendChild(el);
             const place = () => {
                 const r = pathInput.getBoundingClientRect();
@@ -1234,7 +1272,7 @@ const openResourceModal = (link = null) => {
                 }
             }, { signal: abort.signal });
             window.addEventListener('resize', place, { signal: abort.signal });
-            el.addEventListener('pointerdown', (e) => {
+            list.addEventListener('pointerdown', (e) => {
                 const li = e.target.closest('[data-ac-value]');
                 if (!li) return;
                 e.preventDefault();
@@ -1243,7 +1281,7 @@ const openResourceModal = (link = null) => {
                 closeAc();
                 pathInput.focus();
             });
-            el.addEventListener('mousemove', (e) => {
+            list.addEventListener('mousemove', (e) => {
                 const li = e.target.closest('[data-ac-idx]');
                 if (!li || !ac) return;
                 const next = Number(li.dataset.acIdx);
@@ -1252,7 +1290,7 @@ const openResourceModal = (link = null) => {
                     drawAc();
                 }
             });
-            ac = { el, abort, ro, place, items, active: 0 };
+            ac = { el, list, abort, ro, place, items, active: 0 };
         } else {
             ac.items = items;
             ac.active = Math.min(ac.active, items.length - 1);
@@ -1263,8 +1301,8 @@ const openResourceModal = (link = null) => {
 
     const drawAc = () => {
         if (!ac) return;
-        ac.el.innerHTML = ac.items.map((p, i) => `<li role="option" aria-selected="${i === ac.active}" data-ac-idx="${i}" data-ac-value="${ui.esc(p)}" class="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 font-mono text-xs transition-colors ${i === ac.active ? 'bg-surface0 text-text' : 'text-subtext0'}"><i data-icon="folder" class="size-3.5 shrink-0 ${i === ac.active ? 'text-mauve' : 'text-overlay1'}"></i><span class="truncate">${ui.esc(p)}</span></li>`).join('');
-        ui.icons(ac.el);
+        ac.list.innerHTML = ac.items.map((p, i) => `<li role="option" aria-selected="${i === ac.active}" data-ac-idx="${i}" data-ac-value="${ui.esc(p)}" class="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 font-mono text-xs transition-colors ${i === ac.active ? 'bg-surface0 text-text' : 'text-subtext0'}"><i data-icon="folder" class="size-3.5 shrink-0 ${i === ac.active ? 'text-mauve' : 'text-overlay1'}"></i><span class="truncate">${ui.esc(p)}</span></li>`).join('');
+        ui.icons(ac.list);
         ac.place();
     };
 
@@ -1471,6 +1509,10 @@ const pages = {
             tasksBackdrop.addEventListener('click', () => { state.tasksOpen = false; syncTasksDrawer(); }, { signal });
 
             const feed = el.querySelector('[data-dash-feed]');
+            if (state.composerExpiry === 'custom' && state.composerISO) {
+                const lbl = el.querySelector('[data-name="composer-expiry"] [data-select-label]');
+                if (lbl) lbl.textContent = shortDate(state.composerISO);
+            }
             pages.dashboard.cols = columnCountFor(feed.clientWidth);
             pages.dashboard.ro = new ResizeObserver(() => {
                 const next = columnCountFor(feed.clientWidth);
@@ -1559,7 +1601,6 @@ const pages = {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
-                            kind: 'snippet',
                             title,
                             content,
                             color: state.composerColor,
@@ -1641,6 +1682,10 @@ const pages = {
             pages.dashboard.away = null;
             pages.dashboard.ro?.disconnect();
             pages.dashboard.ro = null;
+            pages.dashboard.cardObserver?.disconnect();
+            pages.dashboard.cardObserver = null;
+            pages.dashboard.feedObserver?.disconnect();
+            pages.dashboard.feedObserver = null;
             pages.dashboard.root = null;
         },
 
@@ -1668,6 +1713,10 @@ const pages = {
             }
             try {
                 state.drafts = await api('/api/drafts');
+                const ids = new Set(state.drafts.map((d) => d.id));
+                for (const id of state.selected) {
+                    if (!ids.has(id)) state.selected.delete(id);
+                }
                 state.draftsStatus = 'ready';
             } catch (err) {
                 if (!silent) {
@@ -1743,19 +1792,48 @@ const pages = {
             return state.showExpired ? [...live, ...expired] : live;
         },
 
+        pruneSelection() {
+            if (!state.selecting || !state.selected.size) return;
+            const visibleIds = new Set(pages.dashboard.visible().map((d) => d.id));
+            for (const id of state.selected) {
+                if (!visibleIds.has(id)) state.selected.delete(id);
+            }
+        },
+
+        syncCardSelection(id) {
+            const root = pages.dashboard.root;
+            if (!root) return;
+            const card = root.querySelector(`[data-draft-card="${CSS.escape(id)}"]`);
+            if (!card) return;
+            const checked = state.selected.has(id);
+            card.classList.toggle('outline-2', checked);
+            card.classList.toggle('-outline-offset-2', checked);
+            card.classList.toggle('outline-mauve', checked);
+            const cb = card.querySelector('[role="checkbox"]');
+            if (!cb) return;
+            cb.setAttribute('aria-checked', String(checked));
+            const box = cb.firstElementChild;
+            if (!box) return;
+            box.className = `grid size-5 place-items-center rounded-lg ${checked ? 'bg-mauve text-crust' : 'bg-surface1'}`;
+            box.innerHTML = checked ? '<i data-icon="check" class="size-3.5" stroke-width="3"></i>' : '';
+            if (checked) ui.icons(box);
+        },
+
         drawBulkBar() {
             const root = pages.dashboard.root;
             if (!root) return;
+            pages.dashboard.pruneSelection();
             const bar = root.querySelector('[data-bulk-bar]');
             const topSlot = root.querySelector('[data-capture-slot="top"]');
             bar.hidden = !state.selecting;
             topSlot.classList.toggle('hidden', state.selecting);
             root.querySelector('[data-action="drafts-select-mode"]')?.setAttribute('aria-pressed', String(state.selecting));
             if (!state.selecting) return;
+            const vis = pages.dashboard.visible();
             const n = state.selected.size;
             bar.innerHTML = `
                 <span class="text-sm text-text tabular-nums">${n} selected</span>
-                ${ui.button(n && n === pages.dashboard.visible().length ? 'Clear' : 'Select all', { size: 'sm', variant: 'ghost', action: 'drafts-select-all' })}
+                ${ui.button(n && n === vis.length ? 'Clear' : 'Select all', { size: 'sm', variant: 'ghost', action: 'drafts-select-all' })}
                 <span class="ml-auto flex items-center gap-2">
                     ${ui.button('Download ZIP', { icon: 'archive', size: 'sm', disabled: n === 0, collapse: true, action: 'drafts-bulk-zip' })}
                     ${ui.button('Delete', { icon: 'trash-2', size: 'sm', variant: 'danger', disabled: n === 0, collapse: true, action: 'drafts-bulk-delete' })}
@@ -1801,7 +1879,7 @@ const pages = {
                             <span class="flex shrink-0 items-center">${pages.dashboard.actionsFor(d)}</span>
                         </header>
                         <div data-action="draft-open" data-id="${id}" class="cursor-pointer px-4 py-1.5">
-                            <div data-md-card="${id}" class="markdown-body markdown-compact max-h-56 overflow-hidden"></div>
+                            <div data-md-card="${id}" class="markdown-body markdown-compact max-h-56 overflow-hidden"><p class="whitespace-pre-wrap">${ui.esc((d.content || '').slice(0, 280))}</p></div>
                         </div>
                         <footer class="flex items-center justify-between gap-2 px-4 pt-1.5 pb-3.5 text-xs text-overlay1 tabular-nums">
                             <span>${fmtSize(d.size)} · ${fmtAge(d.updatedAt || d.createdAt)}</span>
@@ -1841,24 +1919,68 @@ const pages = {
             </article>`;
         },
 
-        masonryHtml(items, cols) {
-            if (cols <= 1) return `<div class="flex flex-col gap-4">${items.map((d) => pages.dashboard.cardHtml(d)).join('')}</div>`;
-            const buckets = Array.from({ length: cols }, () => ({ weight: 0, html: [] }));
-            for (const d of items) {
-                let target = buckets[0];
-                for (let i = 1; i < buckets.length; i++) {
-                    if (buckets[i].weight < target.weight) target = buckets[i];
-                }
-                target.html.push(pages.dashboard.cardHtml(d));
-                target.weight += cardWeight(d);
+        mountMasonry(container, items, cols, wireCards, feedObs) {
+            const grid = document.createElement('div');
+            let colEls;
+            if (cols <= 1) {
+                grid.className = 'flex flex-col gap-4';
+                colEls = [grid];
+            } else {
+                const gridCls = { 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' }[cols] || 'grid-cols-3';
+                grid.className = `grid ${gridCls} items-start gap-4`;
+                colEls = Array.from({ length: cols }, () => {
+                    const col = document.createElement('div');
+                    col.className = 'flex min-w-0 flex-col gap-4';
+                    grid.appendChild(col);
+                    return col;
+                });
             }
-            const gridCls = { 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' }[cols] || 'grid-cols-3';
-            return `<div class="grid ${gridCls} items-start gap-4">${buckets.map((b) => `<div class="flex min-w-0 flex-col gap-4">${b.html.join('')}</div>`).join('')}</div>`;
+            container.appendChild(grid);
+
+            const weights = new Array(colEls.length).fill(0);
+            const batchSize = 40;
+            let offset = 0;
+            let sentinel = null;
+
+            const appendBatch = () => {
+                const slice = items.slice(offset, offset + batchSize);
+                if (!slice.length) return;
+                offset += slice.length;
+                const added = [];
+                for (const d of slice) {
+                    let target = 0;
+                    for (let i = 1; i < weights.length; i++) {
+                        if (weights[i] < weights[target]) target = i;
+                    }
+                    colEls[target].insertAdjacentHTML('beforeend', pages.dashboard.cardHtml(d));
+                    added.push(colEls[target].lastElementChild);
+                    weights[target] += cardWeight(d);
+                }
+                added.forEach(wireCards);
+                if (offset >= items.length && sentinel) {
+                    feedObs.unobserve(sentinel);
+                    sentinel.remove();
+                    sentinel = null;
+                }
+            };
+
+            appendBatch();
+            if (offset < items.length) {
+                sentinel = document.createElement('div');
+                sentinel.className = 'h-px';
+                sentinel._more = appendBatch;
+                container.appendChild(sentinel);
+                feedObs.observe(sentinel);
+            }
         },
 
         drawBody() {
             const root = pages.dashboard.root;
             if (!root) return;
+            pages.dashboard.cardObserver?.disconnect();
+            pages.dashboard.cardObserver = null;
+            pages.dashboard.feedObserver?.disconnect();
+            pages.dashboard.feedObserver = null;
             pages.dashboard.drawBulkBar();
             const host = root.querySelector('[data-drafts-body]');
             const feed = root.querySelector('[data-dash-feed]');
@@ -1885,7 +2007,6 @@ const pages = {
             }
 
             const { live, expired } = pages.dashboard.partitioned();
-            const rendered = state.showExpired ? [...live, ...expired] : live;
 
             if (!live.length && (!expired.length || !state.showExpired)) {
                 const expiredNotice = expired.length
@@ -1901,9 +2022,44 @@ const pages = {
                 return;
             }
 
-            let html = live.length ? pages.dashboard.masonryHtml(live, cols) : '';
+            const byId = new Map(state.drafts.map((d) => [d.id, d]));
+            const cardObs = new IntersectionObserver((entries) => {
+                entries.forEach((entry) => {
+                    if (!entry.isIntersecting) return;
+                    const box = entry.target;
+                    cardObs.unobserve(box);
+                    if (box.dataset.mdRendered) return;
+                    box.dataset.mdRendered = '1';
+                    const d = byId.get(box.dataset.mdCard);
+                    if (d) md.render(box, d.content, { draftId: d.id, compact: true, mermaidOn: false });
+                });
+            }, { root: feed, rootMargin: '300px 0px' });
+            pages.dashboard.cardObserver = cardObs;
+
+            const feedObs = new IntersectionObserver((entries) => {
+                entries.forEach((entry) => {
+                    if (entry.isIntersecting) entry.target._more?.();
+                });
+            }, { root: feed, rootMargin: '400px 0px' });
+            pages.dashboard.feedObserver = feedObs;
+
+            const wireCards = (node) => {
+                if (!node) return;
+                ui.icons(node);
+                node.querySelectorAll('video[data-video-thumb]').forEach((v) => {
+                    v.addEventListener('loadedmetadata', () => {
+                        if (!Number.isFinite(v.duration) || v.duration <= 0) return;
+                        const dur = v.parentElement?.querySelector('[data-video-dur]');
+                        if (dur) dur.textContent = ui.clock(v.duration);
+                    }, { once: true });
+                });
+                node.querySelectorAll('[data-md-card]:not([data-md-rendered])').forEach((box) => cardObs.observe(box));
+            };
+
+            host.innerHTML = '';
+            if (live.length) pages.dashboard.mountMasonry(host, live, cols, wireCards, feedObs);
             if (expired.length) {
-                html += `<div data-expired-divider class="${live.length ? 'mt-6' : 'mt-1'} flex items-center gap-3">
+                host.insertAdjacentHTML('beforeend', `<div data-expired-divider class="${live.length ? 'mt-6' : 'mt-1'} flex items-center gap-3">
                     <span class="h-px flex-1 bg-surface1"></span>
                     <span class="flex items-center gap-1.5 text-xs text-overlay1">
                         <i data-icon="clock" class="size-3.5"></i>
@@ -1911,28 +2067,18 @@ const pages = {
                         ${ui.button(state.showExpired ? 'Hide' : 'Show', { variant: 'ghost', size: 'sm', action: 'dash-toggle-expired' })}
                     </span>
                     <span class="h-px flex-1 bg-surface1"></span>
-                </div>`;
+                </div>`);
+                ui.icons(host.lastElementChild);
                 if (state.showExpired) {
-                    html += `<section data-expired-section aria-label="Expired items" class="mt-4">${pages.dashboard.masonryHtml(expired, cols)}</section>`;
+                    const sec = document.createElement('section');
+                    sec.dataset.expiredSection = '';
+                    sec.setAttribute('aria-label', 'Expired items');
+                    sec.className = 'mt-4';
+                    host.appendChild(sec);
+                    pages.dashboard.mountMasonry(sec, expired, cols, wireCards, feedObs);
                 }
             }
-
-            host.innerHTML = html;
-            ui.icons(host);
             ui.cursor.resolveAt();
-
-            host.querySelectorAll('video[data-video-thumb]').forEach((v) => {
-                v.addEventListener('loadedmetadata', () => {
-                    if (!Number.isFinite(v.duration) || v.duration <= 0) return;
-                    const dur = v.parentElement?.querySelector('[data-video-dur]');
-                    if (dur) dur.textContent = ui.clock(v.duration);
-                }, { once: true });
-            });
-
-            rendered.filter((d) => d.kind === 'snippet').forEach((d) => {
-                const box = host.querySelector(`[data-md-card="${CSS.escape(d.id)}"]`);
-                if (box) md.render(box, d.content, { draftId: d.id, compact: true, mermaidOn: false });
-            });
         },
 
         drawTasks() {
@@ -2026,9 +2172,18 @@ const pages = {
             });
 
             el.addEventListener('click', (e) => {
+                const toggle = e.target.closest('[data-res-toggle]');
+                if (toggle) {
+                    const p = toggle.dataset.resToggle;
+                    if (state.resOpen.has(p)) state.resOpen.delete(p);
+                    else state.resOpen.add(p);
+                    pages.resources.drawTree();
+                    return;
+                }
                 const btn = e.target.closest('[data-res-path]');
                 if (!btn) return;
                 state.resPath = btn.dataset.resPath;
+                if (btn.dataset.hasChildren === 'true') state.resOpen.add(state.resPath);
                 pages.resources.drawTree();
                 pages.resources.drawList();
             });
@@ -2046,6 +2201,8 @@ const pages = {
         leave() {
             pages.resources.away?.abort();
             pages.resources.away = null;
+            pages.resources.listObserver?.disconnect();
+            pages.resources.listObserver = null;
             pages.resources.root = null;
         },
 
@@ -2086,18 +2243,48 @@ const pages = {
             if (!root) return;
             const nav = root.querySelector('[data-path-tree]');
             const tree = pages.resources.buildTree();
-            const row = (label, pathStr, count, depth, icon = 'folder') => {
+            const hasPath = (pathStr) => {
+                if (!pathStr) return true;
+                let node = tree;
+                for (const seg of pathStr.split('/')) {
+                    if (!node.children.has(seg)) return false;
+                    node = node.children.get(seg);
+                }
+                return true;
+            };
+            if (state.resPath && !hasPath(state.resPath)) {
+                const parts = state.resPath.split('/');
+                while (parts.length && !hasPath(parts.join('/'))) parts.pop();
+                state.resPath = parts.join('/');
+            }
+            if (state.resPath) {
+                const segs = state.resPath.split('/');
+                for (let i = 1; i < segs.length; i++) state.resOpen.add(segs.slice(0, i).join('/'));
+            }
+
+            const row = (label, pathStr, count, depth, { icon = 'folder', hasChildren = false, open = false } = {}) => {
                 const on = state.resPath === pathStr;
-                return `<button type="button" data-res-path="${ui.esc(pathStr)}" style="padding-left:${12 + depth * 16}px" class="flex h-9 w-full items-center gap-2.5 rounded-xl pr-3 text-left text-sm transition-colors ${on ? 'bg-surface0 text-text' : 'text-subtext0 hover:bg-surface0/50 hover:text-text'} ${ui.cls.focus}">
-                    <i data-icon="${icon}" class="size-4 shrink-0 ${on ? 'text-mauve' : 'text-overlay1'}"></i>
-                    <span class="min-w-0 flex-1 truncate">${ui.esc(label)}</span>
-                    ${ui.count(count, on ? 'mauve' : 'neutral')}
-                </button>`;
+                const chev = hasChildren
+                    ? `<button type="button" aria-label="${open ? 'Collapse' : 'Expand'} ${ui.esc(label)}" data-res-toggle="${ui.esc(pathStr)}" class="grid size-6 shrink-0 place-items-center rounded-lg text-overlay1 transition-colors hover:bg-surface1 hover:text-text ${ui.cls.focus}"><i data-icon="${open ? 'chevron-down' : 'chevron-right'}" class="size-3.5"></i></button>`
+                    : '';
+                return `<div style="padding-left:${(hasChildren ? 6 : 12) + depth * 16}px" class="flex h-9 w-full items-center gap-1 rounded-xl pr-3 transition-colors ${on ? 'bg-surface0 text-text' : 'text-subtext0 hover:bg-surface0/50 hover:text-text'}">
+                    ${chev}
+                    <button type="button" data-res-path="${ui.esc(pathStr)}" data-has-children="${hasChildren}" class="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left text-sm ${ui.cls.focus}">
+                        <i data-icon="${icon}" class="size-4 shrink-0 ${on ? 'text-mauve' : 'text-overlay1'}"></i>
+                        <span class="min-w-0 flex-1 truncate">${ui.esc(label)}</span>
+                        ${ui.count(count, on ? 'mauve' : 'neutral')}
+                    </button>
+                </div>`;
             };
             const walk = (node, depth) => [...node.children.values()]
                 .sort((a, b) => a.name.localeCompare(b.name))
-                .map((child) => `${row(child.name, child.path.join('/'), child.count, depth)}${walk(child, depth + 1)}`).join('');
-            nav.innerHTML = `<p class="${ui.cls.group}">Paths</p>${row('All resources', '', tree.count, 0, 'library')}${walk(tree, 0)}`;
+                .map((child) => {
+                    const p = child.path.join('/');
+                    const hasChildren = child.children.size > 0;
+                    const open = hasChildren && state.resOpen.has(p);
+                    return `${row(child.name, p, child.count, depth, { hasChildren, open })}${open ? walk(child, depth + 1) : ''}`;
+                }).join('');
+            nav.innerHTML = `<p class="${ui.cls.group}">Paths</p>${row('All resources', '', tree.count, 0, { icon: 'library' })}${walk(tree, 0)}`;
             ui.icons(nav);
 
             const flat = (node) => [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name)).flatMap((c) => [{ value: c.path.join('/'), label: c.path.join(' / ') }, ...flat(c)]);
@@ -2109,6 +2296,8 @@ const pages = {
         drawList() {
             const root = pages.resources.root;
             if (!root) return;
+            pages.resources.listObserver?.disconnect();
+            pages.resources.listObserver = null;
             const body = root.querySelector('[data-res-body]');
             const titleEl = root.querySelector('[data-res-title]');
             const countEl = root.querySelector('[data-res-count]');
@@ -2153,7 +2342,7 @@ const pages = {
                 return;
             }
 
-            body.innerHTML = `<ul class="flex flex-col gap-0.5">${list.map((l) => {
+            const rowHtml = (l) => {
                 const st = (l.health?.status || 'unknown').toLowerCase();
                 const [hIcon, hTone, hTip] = st === 'unhealthy'
                     ? ['triangle-alert', 'text-red', l.health?.error || 'Unhealthy']
@@ -2176,8 +2365,39 @@ const pages = {
                         ${ui.iconButton('ellipsis', { tip: 'Actions', size: 'sm', action: 'res-menu', attrs: `data-id="${ui.esc(l.id)}"` })}
                     </span>
                 </li>`;
-            }).join('')}</ul>`;
-            ui.icons(body);
+            };
+
+            body.innerHTML = '<ul data-res-list class="flex flex-col gap-0.5"></ul>';
+            const ul = body.firstElementChild;
+            const batchSize = 60;
+            let offset = 0;
+            let sentinel = null;
+
+            const appendBatch = () => {
+                const slice = list.slice(offset, offset + batchSize);
+                if (!slice.length) return;
+                offset += slice.length;
+                const tpl = document.createElement('template');
+                tpl.innerHTML = slice.map(rowHtml).join('');
+                ui.icons(tpl.content);
+                ul.appendChild(tpl.content);
+                if (offset >= list.length && sentinel) {
+                    pages.resources.listObserver?.unobserve(sentinel);
+                    sentinel.remove();
+                    sentinel = null;
+                }
+            };
+
+            appendBatch();
+            if (offset < list.length) {
+                sentinel = document.createElement('div');
+                sentinel.className = 'h-px';
+                body.appendChild(sentinel);
+                pages.resources.listObserver = new IntersectionObserver((entries) => {
+                    if (entries.some((e) => e.isIntersecting)) appendBatch();
+                }, { root: body, rootMargin: '300px 0px' });
+                pages.resources.listObserver.observe(sentinel);
+            }
             ui.cursor.resolveAt();
         },
     },
@@ -2208,12 +2428,6 @@ const pages = {
                 el.querySelector('[data-count="drafts"]').textContent = `${live.length} items · ${fmtSize(bytes)}`;
                 el.querySelector('[data-count="links"]').textContent = `${state.links.length} links`;
             };
-            try {
-                const [d, l] = await Promise.all([api('/api/drafts'), api('/api/links')]);
-                state.drafts = d;
-                state.links = l;
-                counts();
-            } catch {}
             el.addEventListener('ui-change', async (e) => {
                 if (e.detail.name === 'set-theme') {
                     ui.theme.set(e.detail.value === 'light');
@@ -2261,6 +2475,12 @@ const pages = {
                     }
                 }
             });
+            try {
+                const [d, l] = await Promise.all([api('/api/drafts'), api('/api/links')]);
+                state.drafts = d;
+                state.links = l;
+                counts();
+            } catch {}
         },
     },
 };
@@ -2286,12 +2506,14 @@ const app = {
 
     renderNav() {
         const nav = document.getElementById('nav');
+        const held = nav.contains(document.activeElement);
         nav.innerHTML = Object.entries(pages).filter(([, p]) => p.nav).map(([key, p]) => {
             const on = app.current === key;
             const [label, icon] = p.nav;
             return `<a href="#/${key}" draggable="false" class="flex h-9 items-center gap-2 rounded-full px-2.5 text-sm whitespace-nowrap transition-colors sm:px-4 ${on ? 'bg-surface0 text-text' : 'text-overlay1 hover:text-text'}" ${on ? 'aria-current="page"' : `data-tip="${ui.esc(label)}" data-tip-collapse data-tip-side="bottom"`}><i data-icon="${icon}" class="size-4 ${on ? 'text-mauve' : ''}"></i><span data-label class="${on ? 'max-sm:hidden' : 'max-xl:hidden'}">${ui.esc(label)}</span></a>`;
         }).join('');
         ui.icons(nav);
+        if (held) nav.querySelector('[aria-current]')?.focus();
     },
 };
 
@@ -2394,10 +2616,7 @@ ui.on('dash-toggle-expired', () => {
 
 ui.on('copy-res-url', (b) => ui.copy(b.dataset.url, b));
 
-ui.on('copy-url', async (b) => {
-    await ui.copy(b.dataset.url);
-    ui.toast('Direct URL copied', { kind: 'success', icon: 'link-2', timeout: 1800 });
-});
+ui.on('copy-url', (b) => ui.copy(b.dataset.url, b));
 
 ui.on('copy-text', (b) => {
     const d = state.drafts.find((x) => x.id === b.dataset.id);
@@ -2415,10 +2634,12 @@ ui.on('drafts-select-mode', () => {
 });
 
 ui.on('drafts-select-all', () => {
+    pages.dashboard.pruneSelection();
     const vis = pages.dashboard.visible();
     if (state.selected.size === vis.length) state.selected.clear();
     else vis.forEach((d) => state.selected.add(d.id));
-    pages.dashboard.drawBody();
+    vis.forEach((d) => pages.dashboard.syncCardSelection(d.id));
+    pages.dashboard.drawBulkBar();
 });
 
 ui.on('drafts-bulk-zip', async () => {
@@ -2470,7 +2691,8 @@ ui.on('draft-open', (b, e) => {
     if (state.selecting) {
         if (state.selected.has(d.id)) state.selected.delete(d.id);
         else state.selected.add(d.id);
-        pages.dashboard.drawBody();
+        pages.dashboard.syncCardSelection(d.id);
+        pages.dashboard.drawBulkBar();
         return;
     }
     openDraftPreview(d);
@@ -2490,10 +2712,10 @@ const toggleMarkdownCheckbox = (content, targetIdx) => {
             continue;
         }
         if (fence) continue;
-        const m = line.match(/^(\s*[-*+]\s*\[)([ xX])(\])(.*)$/);
+        const m = line.match(/^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\](?:\s.*|$))$/);
         if (m) {
             if (idx === targetIdx) {
-                lines[i] = `${m[1]}${m[2].trim() ? ' ' : 'x'}${m[3]}${m[4]}`;
+                lines[i] = `${m[1]}${m[2].trim() ? ' ' : 'x'}${m[3]}`;
                 break;
             }
             idx++;
@@ -2586,31 +2808,21 @@ ui.on('res-menu', (b) => {
     ]);
 });
 
-ui.on('export-drafts', async () => {
+const exportJSON = async (endpoint, filename) => {
     try {
-        const data = await api('/api/drafts/export');
+        const data = await api(endpoint);
         const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-        const a = Object.assign(document.createElement('a'), { href: url, download: 'shared-export.json' });
+        const a = Object.assign(document.createElement('a'), { href: url, download: filename });
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        ui.toast('Exported shared-export.json', { kind: 'success', icon: 'download' });
+        ui.toast(`Exported ${filename}`, { kind: 'success', icon: 'download' });
     } catch (err) {
         ui.toast(err.message, { kind: 'error' });
     }
-});
+};
 
-ui.on('export-links', async () => {
-    try {
-        const data = await api('/api/links/export');
-        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-        const a = Object.assign(document.createElement('a'), { href: url, download: 'resources-export.json' });
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        ui.toast('Exported resources-export.json', { kind: 'success', icon: 'download' });
-    } catch (err) {
-        ui.toast(err.message, { kind: 'error' });
-    }
-});
+ui.on('export-drafts', () => exportJSON('/api/drafts/export', 'shared-export.json'));
+ui.on('export-links', () => exportJSON('/api/links/export', 'resources-export.json'));
 
 const connectEvents = () => {
     if (typeof EventSource === 'undefined') return;
@@ -2653,9 +2865,9 @@ const connectEvents = () => {
         refreshActive();
     });
     es.addEventListener('change', (e) => {
-        if (Date.now() - lastLocalWrite < 400) return;
         let scope = '';
         try { scope = JSON.parse(e.data).scope; } catch {}
+        if (scope && Date.now() - (lastLocalWrite[scope] || 0) < 400) return;
         if (scope === 'settings') {
             refreshSettings();
             return;

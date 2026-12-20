@@ -184,12 +184,17 @@ func (s *Server) handleUpdateDraft(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.drafts.Update(id, patch)
 	if err != nil {
-		if errors.Is(err, drafts.ErrNotFound) {
+		switch {
+		case errors.Is(err, drafts.ErrNotFound):
 			respond.Error(w, r, http.StatusNotFound, "draft not found")
-			return
+		case errors.Is(err, drafts.ErrInvalidTitle):
+			respond.JSON(w, r, http.StatusBadRequest, map[string]string{"error": err.Error(), "field": "draft-title"})
+		case errors.Is(err, drafts.ErrEmptyContent):
+			respond.JSON(w, r, http.StatusBadRequest, map[string]string{"error": err.Error(), "field": "draft-content"})
+		default:
+			slog.Error("failed to update draft", "id", id, "err", err)
+			respond.Error(w, r, http.StatusInternalServerError, "failed to update draft")
 		}
-		slog.Error("failed to update draft", "id", id, "err", err)
-		respond.Error(w, r, http.StatusInternalServerError, "failed to update draft")
 		return
 	}
 	s.broadcast("drafts")
@@ -318,6 +323,7 @@ func (s *Server) handleServeFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	filename := drafts.DownloadFilename(d)
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private, max-age=60")
@@ -325,11 +331,11 @@ func (s *Server) handleServeFile(w http.ResponseWriter, r *http.Request) {
 		h.Set("Content-Type", d.MIME)
 	}
 	if drafts.SafeInlineMIME(d.MIME) {
-		h.Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": d.Title}))
+		h.Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": filename}))
 	} else {
-		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": d.Title}))
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	}
-	http.ServeContent(w, r, d.Title, d.UpdatedAt, f)
+	http.ServeContent(w, r, filename, d.UpdatedAt, f)
 }
 
 func (s *Server) handleDownloadDraft(w http.ResponseWriter, r *http.Request) {
@@ -340,28 +346,30 @@ func (s *Server) handleDownloadDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	filename := drafts.DownloadFilename(d)
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 
 	if d.Kind == "file" {
 		f, _, err := s.drafts.OpenBlob(id)
 		if err != nil {
-			http.NotFound(w, r)
+			if errors.Is(err, drafts.ErrNotFound) {
+				http.NotFound(w, r)
+				return
+			}
+			slog.Error("failed opening blob", "id", id, "err", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
 		defer f.Close()
 		if d.MIME != "" {
 			h.Set("Content-Type", d.MIME)
 		}
-		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": d.Title}))
-		http.ServeContent(w, r, d.Title, d.UpdatedAt, f)
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+		http.ServeContent(w, r, filename, d.UpdatedAt, f)
 		return
 	}
 
-	filename := d.Title
-	if !strings.Contains(filename, ".") {
-		filename += ".md"
-	}
 	h.Set("Content-Type", "text/markdown; charset=utf-8")
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	http.ServeContent(w, r, filename, d.UpdatedAt, strings.NewReader(d.Content))

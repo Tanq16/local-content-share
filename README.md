@@ -88,6 +88,14 @@ make build
 | `-listen` | `127.0.0.1:8080` | Address and port the HTTP server binds to (Docker sets `0.0.0.0:8080`) |
 | `-debug` | `false` | Emit debug-level logs to stderr |
 
+### Configuration
+
+`settings.json` in the `-config` directory stores persistent app preferences. Omitted or invalid keys fall back to their defaults.
+
+| Key | Default | Description |
+|---|---|---|
+| `defaultExpiry` | `"never"` | Default expiration preset for new snippets, uploads, and shared items (`"1h"`, `"4h"`, `"1d"`, `"1w"`, `"1m"`, or `"never"`) |
+
 ### Shortcuts
 
 - `/` focuses search on Dashboard or Resources.

@@ -24,6 +24,7 @@ const fileName = "drafts.json"
 var (
 	ErrNotFound     = errors.New("draft not found")
 	ErrEmptyContent = errors.New("snippet content is required")
+	ErrInvalidTitle = errors.New("valid title is required")
 	validColors     = []string{"neutral", "mauve", "lavender", "blue", "teal", "green", "yellow", "peach", "red", "pink"}
 	inlineMIMEs     = []string{
 		"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif",
@@ -256,15 +257,25 @@ func (s *Store) Update(id string, patch UpdatePatch) (Draft, error) {
 
 	if patch.Title != nil {
 		if cur.Kind == "file" {
-			if clean := sanitizeFilename(*patch.Title); clean != "" {
-				cur.Title = clean
+			clean := sanitizeFilename(*patch.Title)
+			if clean == "" {
+				return Draft{}, ErrInvalidTitle
 			}
-		} else if trimmed := strings.TrimSpace(*patch.Title); trimmed != "" {
+			cur.Title = clean
+		} else {
+			trimmed := strings.TrimSpace(*patch.Title)
+			if trimmed == "" {
+				return Draft{}, ErrInvalidTitle
+			}
 			cur.Title = trimmed
 		}
 	}
 	if patch.Content != nil && cur.Kind == "snippet" {
-		cur.Content = *patch.Content
+		trimmed := strings.TrimSpace(*patch.Content)
+		if trimmed == "" {
+			return Draft{}, ErrEmptyContent
+		}
+		cur.Content = trimmed
 		cur.Size = int64(len(cur.Content))
 	}
 	if patch.Color != nil && slices.Contains(validColors, *patch.Color) {
@@ -455,14 +466,7 @@ func (s *Store) WriteZIP(w io.Writer, ids []string) error {
 	used := make(map[string]struct{}, len(selected))
 
 	for _, d := range selected {
-		entryName := sanitizeFilename(d.Title)
-		if entryName == "" {
-			entryName = d.ID
-		}
-		if d.Kind == "snippet" && !strings.Contains(entryName, ".") {
-			entryName += ".md"
-		}
-		entryName = uniqueArchiveName(entryName, used)
+		entryName := uniqueArchiveName(DownloadFilename(d), used)
 
 		if d.Kind == "file" {
 			f, err := s.blobs.Open(d.ID + ".blob")
@@ -506,19 +510,31 @@ func normalizeTime(t *time.Time) *time.Time {
 	return &u
 }
 
+func DownloadFilename(d Draft) string {
+	name := sanitizeFilename(d.Title)
+	if name == "" {
+		name = d.ID
+	}
+	if d.Kind == "snippet" && !strings.Contains(name, ".") {
+		name += ".md"
+	}
+	return name
+}
+
 func sanitizeFilename(name string) string {
 	name = strings.ReplaceAll(name, "\\", "/")
 	name = path.Base(strings.TrimSpace(name))
-	if name == "." || name == "/" || name == ".." {
-		return ""
-	}
 	var b strings.Builder
 	for _, r := range name {
 		if r >= 0x20 && r != 0x7f && r != '/' && r != '\\' {
 			b.WriteRune(r)
 		}
 	}
-	return strings.TrimSpace(b.String())
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" || cleaned == "." || cleaned == ".." || cleaned == "/" {
+		return ""
+	}
+	return cleaned
 }
 
 func uniqueArchiveName(name string, used map[string]struct{}) string {

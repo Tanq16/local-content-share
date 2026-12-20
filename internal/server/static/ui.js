@@ -879,6 +879,7 @@ const ui = {
         timer: null,
         warmUntil: 0,
         target: null,
+        watch: null,
         pointer: { x: 0, y: 0 },
 
         init() {
@@ -902,7 +903,10 @@ const ui = {
             });
             document.addEventListener('focusout', () => ui.tooltip.hide());
             document.addEventListener('pointerdown', () => ui.tooltip.hide(), true);
-            document.addEventListener('scroll', () => ui.tooltip.hide(), true);
+            document.addEventListener('scroll', (e) => {
+                const t = ui.tooltip.target;
+                if (t && (e.target === document || e.target.contains(t))) ui.tooltip.hide();
+            }, { capture: true, passive: true });
         },
 
         schedule(t) {
@@ -914,10 +918,11 @@ const ui = {
 
         show(t, atPointer) {
             clearTimeout(ui.tooltip.timer);
+            ui.tooltip.watch?.disconnect();
             if (ui.tooltip.el) ui.tooltip.el.remove();
             if (ui.popover.current || !t.dataset.tip) return;
             if (t.hasAttribute('data-tip-collapse') && t.querySelector('[data-label]')?.checkVisibility()) return;
-            if (t.hasAttribute('data-tip-truncate') && t.scrollWidth <= t.clientWidth) return;
+            if (t.hasAttribute('data-tip-truncate') && t.scrollWidth <= t.clientWidth && t.scrollHeight <= t.clientHeight) return;
             ui.tooltip.target = t;
             const el = document.createElement('div');
             el.setAttribute('role', 'tooltip');
@@ -927,7 +932,7 @@ const ui = {
             ui.tooltip.el = el;
             const r = t.getBoundingClientRect();
             const p = { ...ui.tooltip.pointer };
-            requestAnimationFrame(() => {
+            const place = () => {
                 if (atPointer) {
                     const w = el.offsetWidth;
                     const h = el.offsetHeight;
@@ -950,11 +955,19 @@ const ui = {
                 }
                 el.style.left = `${Math.max(8, Math.min(left, innerWidth - el.offsetWidth - 8))}px`;
                 el.style.top = `${Math.max(8, top)}px`;
+            };
+            requestAnimationFrame(place);
+            ui.tooltip.watch = new MutationObserver(() => {
+                if (!t.dataset.tip) return ui.tooltip.hide();
+                el.textContent = t.dataset.tip;
+                place();
             });
+            ui.tooltip.watch.observe(t, { attributes: true, attributeFilter: ['data-tip'] });
         },
 
         hide() {
             clearTimeout(ui.tooltip.timer);
+            ui.tooltip.watch?.disconnect();
             if (ui.tooltip.el) {
                 ui.tooltip.el.remove();
                 ui.tooltip.el = null;
@@ -1214,14 +1227,21 @@ const ui = {
             ta.remove();
         }
         if (!button) return;
-        button.dataset.tipIdle ??= button.dataset.tip;
-        button.innerHTML = '<i data-icon="check" class="size-4 text-green"></i>';
-        button.dataset.tip = 'Copied';
+        button._copyIdle ??= button.innerHTML;
+        button.dataset.tipIdle ??= button.dataset.tip ?? '';
+        const hasLabel = Boolean(button.querySelector('span'));
+        if (hasLabel) {
+            button.innerHTML = '<i data-icon="check" class="size-4 shrink-0 text-green"></i><span>Copied</span>';
+        } else {
+            button.innerHTML = '<i data-icon="check" class="size-4 text-green"></i>';
+            button.dataset.tip = 'Copied';
+        }
         ui.icons(button);
         clearTimeout(button._copied);
         button._copied = setTimeout(() => {
-            button.innerHTML = '<i data-icon="copy" class="size-4"></i>';
-            button.dataset.tip = button.dataset.tipIdle;
+            button.innerHTML = button._copyIdle;
+            if (button.dataset.tipIdle) button.dataset.tip = button.dataset.tipIdle;
+            else delete button.dataset.tip;
             ui.icons(button);
         }, 1500);
     },
