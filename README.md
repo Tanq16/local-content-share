@@ -3,23 +3,54 @@
   <h1>Local Content Share</h1>
 
   <a href="https://github.com/Tanq16/local-content-share/actions/workflows/release.yaml"><img alt="Build Workflow" src="https://github.com/Tanq16/local-content-share/actions/workflows/release.yaml/badge.svg"></a>&nbsp;<a href="https://github.com/Tanq16/local-content-share/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/Tanq16/local-content-share"></a>&nbsp;<a href="https://hub.docker.com/r/tanq16/local-content-share"><img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/tanq16/local-content-share"></a><br><br>
-  <a href="#features">Features</a> &bull; <a href="#install">Install</a> &bull; <a href="#usage">Usage</a> &bull; <a href="#notes">Notes</a>
+  <a href="#features">Features</a> &bull; <a href="#screenshots">Screenshots</a> &bull; <a href="#install">Install</a> &bull; <a href="#usage">Usage</a> &bull; <a href="#notes">Notes</a>
 </div>
 
 ---
 
-Local Content Share is a self-hosted web app for sharing snippets, files, quick tasks, and organized links across users and devices. It embeds all frontend assets in one Go binary so it works offline without third-party CDNs. It is built for trusted teams and households on a shared workspace, not as a public cloud drive.
+Local Content Share is a self-hosted web app for sharing snippets, files, quick tasks, and organized links across devices and users. It embeds all frontend assets in one Go binary so it works offline without third-party CDNs. It is built for trusted teams and households on a shared workspace, not as a public cloud drive.
 
 ## Features
 
-- **Dashboard**: Share Markdown snippets (with syntax highlighting and Mermaid diagrams) and upload files via drag-and-drop, clipboard paste, file picker, or the PWA Share Target.
-- **Inline media viewers**: Preview images, videos (with range seeking), and PDFs full screen without leaving the app, or copy direct download links.
-- **Bulk operations and expiry**: Pin cards to the top, sort and filter by type, set preset or custom UTC expirations, and bulk-download selected items as a ZIP archive.
+- **Dashboard**: Share Markdown snippets (with syntax highlighting, interactive checklists, and Mermaid diagrams) and upload files via drag-and-drop, clipboard paste, file picker, or the PWA Share Target.
+- **Inline media viewers**: Preview raster images, videos (with range seeking), and PDFs full screen without leaving the app, or download files and snippets directly.
+- **Bulk operations and expiry**: Pin cards to the top, sort and filter by type, set preset or custom UTC expirations, and download selected items as a ZIP archive.
 - **Quick Tasks**: Track short checklists in the Dashboard sidebar with one-click completion and clear-done actions.
-- **Resources**: Organize links into nested slash-separated paths with fuzzy path autocomplete, live search, and on-demand server-side health checks.
-- **Multi-user auth, admin view, and agent tokens**: Separates a dedicated admin account (managing users, workspace read/write access, lockouts, tokens, app settings, and the auth log without viewing user data) from user accounts with cookie sessions, optional TOTP two-factor auth, and scoped (`all` or `read`) Bearer tokens.
-- **Live sync and backup**: Server-Sent Events keep open browsers in sync automatically, and Settings supports JSON export and import for both snippets and resources.
-- **Self-contained PWA**: Ships dark (Catppuccin Mocha) and light themes, custom cursor and caret controls, and fully embedded fonts, icons, and libraries.
+- **Resources**: Organize links into collapsible nested paths with fuzzy path autocomplete, live search, and on-demand server-side health checks.
+- **Multi-user auth and agent tokens**: Separates an isolated admin account (managing users, workspace access, lockouts, tokens, app settings, and the auth log) from user accounts with cookie sessions, optional TOTP two-factor auth, and scoped (`all` or `read`) Bearer tokens.
+- **Live sync and backup**: Server-Sent Events keep open browsers in sync automatically, and Settings supports JSON export and import for snippets and resources.
+- **Self-contained PWA**: Ships dark (Catppuccin Mocha) and light themes with embedded fonts, icons, and libraries.
+
+## Screenshots
+
+<details>
+<summary>Click to expand</summary>
+
+### Dashboard
+
+| Desktop | Mobile |
+| :---: | :---: |
+| <img src="assets/dashboard-desktop.png" alt="Dashboard desktop" width="100%" /> | <img src="assets/dashboard-mobile.png" alt="Dashboard mobile" width="100%" /> |
+
+### Light theme
+
+| Desktop | Mobile |
+| :---: | :---: |
+| <img src="assets/dashboard-light-desktop.png" alt="Dashboard light theme desktop" width="100%" /> | <img src="assets/dashboard-light-mobile.png" alt="Dashboard light theme mobile" width="100%" /> |
+
+### Resources
+
+| Desktop | Mobile |
+| :---: | :---: |
+| <img src="assets/resources-desktop.png" alt="Resources desktop" width="100%" /> | <img src="assets/resources-mobile.png" alt="Resources mobile" width="100%" /> |
+
+### Admin
+
+| Desktop | Mobile |
+| :---: | :---: |
+| <img src="assets/admin-desktop.png" alt="Admin desktop" width="100%" /> | <img src="assets/admin-mobile.png" alt="Admin mobile" width="100%" /> |
+
+</details>
 
 ## Install
 
@@ -93,15 +124,17 @@ make build
 
 ### Configuration
 
-`settings.json` in the `-config` directory stores persistent app preferences managed by the admin in **Settings**. Omitted or invalid keys fall back to their defaults.
+`settings.json` in `-config` stores persistent workspace preferences managed by the admin in **Settings**. Omitted or invalid keys fall back to their defaults.
 
 | Key | Default | Description |
 |---|---|---|
 | `defaultExpiry` | `"never"` | Default expiration preset for new snippets, uploads, and shared items (`"1h"`, `"4h"`, `"1d"`, `"1w"`, `"1m"`, or `"never"`) |
 
-### Agent tokens and API access
+### Authentication and API
 
-Users create Bearer tokens in **Settings > Agent tokens** (`lcs_<id>_<secret>`) and pass them in `Authorization: Bearer <token>`. A token inherits its owner's workspace access capped by its scope: `all` allows read and write endpoints (`/api/drafts`, `/api/tasks`, `/api/links`, `/api/settings`, `/api/events`, `/files/{id}`, `/download/{id}`), while `read` allows read-only routes (including `POST /api/drafts/zip`) and returns `403` on writes. Tokens never reach `/api/auth/*` account routes or `/api/admin/*` routes.
+First-run setup creates one admin account using the token printed to stderr. The admin creates user accounts, sets `write`, `read`, or `none` workspace access, resets passwords or MFA, and views the auth log. See [docs/authentication.md](docs/authentication.md) for lockout, TOTP, cookie lifetimes, and admin recovery.
+
+Users can create Bearer agent tokens (`lcs_<id>_<secret>`) with `all` or `read` scope in **Settings > Agent tokens** for scripts and automation. See [docs/api.md](docs/api.md) for endpoints, payload limits, and `curl` examples.
 
 ### Shortcuts
 
@@ -112,10 +145,8 @@ Users create Bearer tokens in **Settings > Agent tokens** (`lcs_<id>_<secret>`) 
 
 ## Notes
 
-- **Storage layout**: `settings.json`, `users.json`, `sessions.json`, `tokens.json`, and `spaces.json` are stored at `0600` in `-config`, while `drafts.json`, `tasks.json`, `links.json`, and uploaded file blobs (`blobs/<id>.blob`, with original filenames kept in metadata) are stored atomically in `-data`.
-- **Admin isolation and lockout**: The admin account manages users, memberships, tokens, app settings, and the auth log and cannot read or write workspace records. User accounts lock after 10 failed sign-in or password checks until the admin resets their password; the admin account never locks.
-- **Session cookies and HTTPS**: Session cookies are `Secure`, `HttpOnly`, and `SameSite=Lax`. They work on `http://localhost` and behind an HTTPS reverse proxy, expire after 24 hours idle or 7 days total, and do not log in over plain HTTP on a non-localhost LAN IP.
-- **Admin recovery**: If the admin password is lost, remove the admin entry from `users.json` in `-config` and restart the server to generate a new setup token while keeping all users, memberships, and data intact.
-- **Expiration behavior**: Expirations are stored in UTC and displayed in each browser's local timezone. Items past their expiration move behind a collapsed divider on the Dashboard until extended or deleted.
-- **Reverse proxies**: Disable proxy request and response buffering and raise the maximum body size (such as `client_max_body_size 1G; proxy_buffering off; proxy_request_buffering off;` in Nginx) so SSE updates and large file uploads stream without delay.
-- **Upload limits**: Multipart uploads stream directly to disk with a 1 GiB per-request limit.
+- **Storage layout**: Auth state and `settings.json` are saved at `0600` in `-config` (`0700`). Workspace records (`drafts.json`, `tasks.json`, `links.json`) and uploaded blobs (`blobs/<id>.blob`, with original filenames in metadata) are written atomically in `-data`.
+- **HTTPS and reverse proxies**: The server listens on plain HTTP at `/`. Because session cookies set `Secure`, remote access requires HTTPS behind a reverse proxy with buffering disabled and at least a `1G` body limit. See [docs/exposing.md](docs/exposing.md) for Caddy, Nginx, and `-trusted-proxies` examples.
+- **Admin isolation and recovery**: The admin account never reads or writes workspace data (`404`). To recover a lost admin password, delete the admin entry from `users.json` in `-config` and restart; details are in [docs/authentication.md](docs/authentication.md).
+- **Expiration behavior**: Expirations are stored in UTC and displayed in each browser's local timezone. Expired items move behind a collapsed divider on the Dashboard until extended or deleted.
+- **Uploads and inline previews**: Multipart uploads stream to disk with a 1 GiB per-request limit. Raster images, PDFs, and MP4/WebM/Ogg videos render inline with `X-Content-Type-Options: nosniff`; all other files download as attachments.
