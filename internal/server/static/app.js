@@ -2006,19 +2006,36 @@ const pages = {
                 ui.icons(box);
                 return;
             }
-            box.innerHTML = `<ul class="flex flex-col gap-1">${state.adminUsers.map((u) => `<li class="flex flex-wrap items-center gap-x-3 gap-y-2 ${ui.cls.row} px-3 py-2.5">
-                ${ui.avatar(u.username, u.locked ? 'red' : 'mauve')}
-                <div class="min-w-0 flex-1">
-                    <p class="truncate font-mono text-sm font-medium text-text">${ui.esc(u.username)}</p>
-                    <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-                        ${u.locked ? ui.chip('Locked', { tone: 'red' }) : ''}
-                        ${u.totp ? ui.chip('2FA on', { tone: 'green' }) : ''}
-                        ${u.must_change_password ? ui.chip('Temp password', { tone: 'yellow' }) : ''}
-                        ${!u.locked && !u.totp && !u.must_change_password ? '<span class="text-xs text-overlay1">Active</span>' : ''}
-                    </div>
-                </div>
-                <div class="flex items-center gap-2">
-                    ${ui.select({
+            const th = 'px-2 pb-2 text-left text-[11px] font-medium uppercase tracking-wider whitespace-nowrap text-overlay1 sm:px-3';
+            const statusChip = (u) => {
+                if (u.locked) return ui.chip('Locked', { tone: 'red' });
+                if (u.must_change_password) return ui.chip('Temp password', { tone: 'yellow' });
+                return ui.chip('Active');
+            };
+            box.innerHTML = `<div class="overflow-x-auto"><table class="w-full border-separate border-spacing-0 text-sm">
+                <thead class="sticky top-0 z-10 bg-mantle"><tr>
+                    <th class="${th} sm:w-[30%]">User</th>
+                    <th class="${th} max-sm:hidden sm:w-[24%]">Status</th>
+                    <th class="${th} max-md:hidden md:w-[22%]">2FA</th>
+                    <th class="${th} sm:w-[18%]">Workspace</th>
+                    <th class="${th} w-10 text-right"></th>
+                </tr></thead>
+                <tbody>${state.adminUsers.map((u) => `<tr class="group transition-colors hover:bg-surface0/50 [&>td:first-child]:rounded-l-2xl [&>td:last-child]:rounded-r-2xl">
+                    <td class="px-2 py-2.5 sm:px-3">
+                        <div class="flex min-w-0 items-center gap-3">
+                            <span class="max-sm:hidden">${ui.avatar(u.username, u.locked ? 'red' : 'mauve')}</span>
+                            <div class="min-w-0">
+                                <p class="truncate font-mono text-sm font-medium text-text">${ui.esc(u.username)}</p>
+                                <div class="mt-0.5 flex flex-wrap items-center gap-1 sm:hidden">
+                                    ${statusChip(u)}
+                                    ${u.totp ? ui.chip('2FA', { tone: 'green' }) : ''}
+                                </div>
+                            </div>
+                        </div>
+                    </td>
+                    <td class="px-2 py-2.5 whitespace-nowrap max-sm:hidden sm:px-3">${statusChip(u)}</td>
+                    <td class="px-2 py-2.5 whitespace-nowrap max-md:hidden sm:px-3">${u.totp ? ui.chip('Enabled', { tone: 'green', icon: 'shield-check' }) : '<span class="text-xs text-overlay1">Off</span>'}</td>
+                    <td class="px-2 py-2.5 whitespace-nowrap sm:px-3">${ui.select({
                         name: `admin-access:${u.id}`,
                         value: u.access,
                         pill: true,
@@ -2028,10 +2045,10 @@ const pages = {
                             { value: 'read', label: 'Read only' },
                             { value: 'none', label: 'No access' },
                         ],
-                    })}
-                    ${ui.iconButton('ellipsis', { tip: 'User actions', size: 'sm', action: 'admin-user-menu', attrs: `data-id="${ui.esc(u.id)}"` })}
-                </div>
-            </li>`).join('')}</ul>`;
+                    })}</td>
+                    <td class="px-1 py-2 text-right whitespace-nowrap sm:px-2"><span class="${ui.cls.reveal}">${ui.iconButton('ellipsis', { tip: 'User actions', size: 'sm', action: 'admin-user-menu', attrs: `data-id="${ui.esc(u.id)}"` })}</span></td>
+                </tr>`).join('')}</tbody>
+            </table></div>`;
             ui.icons(box);
         },
 
@@ -2046,22 +2063,36 @@ const pages = {
                 ui.icons(box);
                 return;
             }
-            box.innerHTML = `<ul class="flex flex-col gap-1">${state.adminTokens.map((t) => {
-                const exp = t.expires ? (new Date(t.expires).getTime() <= Date.now()
-                    ? ui.chip('Expired', { tone: 'red' })
-                    : ui.chip(`Expires ${fmtShortDate(t.expires)}`)) : ui.chip('Never');
-                return `<li class="flex flex-wrap items-center gap-x-3 gap-y-2 ${ui.cls.row} px-3 py-2.5">
-                    <div class="min-w-0 flex-1">
-                        <p class="truncate text-sm font-medium text-text">${ui.esc(t.name)}</p>
-                        <p class="flex flex-wrap items-center gap-x-2 text-xs text-overlay1"><span class="font-mono text-subtext1">${ui.esc(t.owner || '')}</span><span class="font-mono">${ui.esc(t.prefix)}</span><span>Created ${ui.esc(fmtShortDate(t.created))}</span></p>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-1.5">
-                        ${t.scope === 'read' ? ui.chip('Read only', { tone: 'blue' }) : ''}
-                        ${exp}
-                    </div>
-                    ${ui.iconButton('trash-2', { tip: 'Revoke token', variant: 'danger', size: 'sm', action: 'admin-token-revoke', attrs: `data-id="${ui.esc(t.id)}"` })}
-                </li>`;
-            }).join('')}</ul>`;
+            const th = 'px-3 pb-2 text-left text-[11px] font-medium uppercase tracking-wider whitespace-nowrap text-overlay1';
+            box.innerHTML = `<div class="overflow-x-auto"><table class="w-full border-separate border-spacing-0 text-sm">
+                <thead class="sticky top-0 z-10 bg-mantle"><tr>
+                    <th class="${th} sm:w-[22%]">Token</th>
+                    <th class="${th} max-sm:hidden sm:w-[14%]">Owner</th>
+                    <th class="${th} max-md:hidden md:w-[18%]">Prefix</th>
+                    <th class="${th} max-sm:hidden sm:w-[14%]">Scope</th>
+                    <th class="${th} max-lg:hidden lg:w-[14%]">Created</th>
+                    <th class="${th} sm:w-[14%]">Expires</th>
+                    <th class="${th} w-10 text-right"></th>
+                </tr></thead>
+                <tbody>${state.adminTokens.map((t) => {
+                    const exp = t.expires ? (new Date(t.expires).getTime() <= Date.now()
+                        ? ui.chip('Expired', { tone: 'red' })
+                        : ui.chip(fmtShortDate(t.expires))) : '<span class="text-xs text-overlay1">Never</span>';
+                    const scopeChip = t.scope === 'read' ? ui.chip('Read only', { tone: 'blue' }) : ui.chip('Read & write');
+                    return `<tr class="group transition-colors hover:bg-surface0/50 [&>td:first-child]:rounded-l-2xl [&>td:last-child]:rounded-r-2xl">
+                        <td class="px-3 py-2.5">
+                            <p class="truncate text-sm font-medium text-text">${ui.esc(t.name)}</p>
+                            <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-overlay1 sm:hidden"><span class="font-mono text-subtext1">${ui.esc(t.owner || '')}</span><span class="font-mono">${ui.esc(t.prefix)}</span>${t.scope === 'read' ? '<span class="text-blue">Read only</span>' : ''}</p>
+                        </td>
+                        <td class="px-3 py-2.5 font-mono text-xs text-subtext1 whitespace-nowrap max-sm:hidden">${ui.esc(t.owner || '')}</td>
+                        <td class="px-3 py-2.5 font-mono text-xs text-overlay1 whitespace-nowrap max-md:hidden">${ui.esc(t.prefix)}</td>
+                        <td class="px-3 py-2.5 whitespace-nowrap max-sm:hidden">${scopeChip}</td>
+                        <td class="px-3 py-2.5 text-xs text-overlay1 tabular-nums whitespace-nowrap max-lg:hidden">${ui.esc(fmtShortDate(t.created))}</td>
+                        <td class="px-3 py-2.5 whitespace-nowrap tabular-nums">${exp}</td>
+                        <td class="px-2 py-2 text-right whitespace-nowrap">${ui.iconButton('trash-2', { tip: 'Revoke token', variant: 'danger', size: 'sm', action: 'admin-token-revoke', attrs: `data-id="${ui.esc(t.id)}"` })}</td>
+                    </tr>`;
+                }).join('')}</tbody>
+            </table></div>`;
             ui.icons(box);
         },
 
@@ -2129,13 +2160,23 @@ const pages = {
                 ui.icons(box);
                 return;
             }
-            box.innerHTML = `<ul class="flex flex-col gap-0.5">${state.authLog.map((ev) => `<li class="flex flex-wrap items-center gap-x-3 gap-y-1 ${ui.cls.row} px-3 py-2">
-                ${ui.chip(ev.event, { tone: eventTone(ev.event), mono: true })}
-                ${ev.user ? `<span class="font-mono text-xs text-text">${ui.esc(ev.user)}</span>` : ''}
-                <span class="font-mono text-xs text-subtext0">${ui.esc(ev.client_ip || '')}</span>
-                ${ev.detail ? `<span class="text-xs text-overlay1">${ui.esc(ev.detail)}</span>` : ''}
-                <span class="ml-auto text-xs text-overlay1 tabular-nums">${ui.esc(fmtEventTime(ev.time))}</span>
-            </li>`).join('')}</ul>`;
+            const th = 'px-3 pb-2 text-left text-[11px] font-medium uppercase tracking-wider whitespace-nowrap text-overlay1';
+            box.innerHTML = `<table class="w-full border-separate border-spacing-0 text-sm">
+                <thead class="sticky top-0 z-10 bg-mantle"><tr>
+                    <th class="${th} sm:w-[22%]">Event</th>
+                    <th class="${th} sm:w-[16%]">User</th>
+                    <th class="${th} max-sm:hidden sm:w-[18%]">Client IP</th>
+                    <th class="${th} max-md:hidden md:w-[26%]">Detail</th>
+                    <th class="${th} sm:w-[18%] text-right">Time</th>
+                </tr></thead>
+                <tbody>${state.authLog.map((ev) => `<tr class="group transition-colors hover:bg-surface0/50 [&>td:first-child]:rounded-l-2xl [&>td:last-child]:rounded-r-2xl">
+                    <td class="px-3 py-2 whitespace-nowrap">${ui.chip(ev.event, { tone: eventTone(ev.event), mono: true })}</td>
+                    <td class="px-3 py-2 font-mono text-xs text-text whitespace-nowrap">${ev.user ? ui.esc(ev.user) : '<span class="text-overlay0">-</span>'}</td>
+                    <td class="px-3 py-2 font-mono text-xs text-subtext0 tabular-nums whitespace-nowrap max-sm:hidden">${ui.esc(ev.client_ip || '')}</td>
+                    <td class="px-3 py-2 text-xs text-overlay1 wrap-anywhere max-md:hidden">${ev.detail ? ui.esc(ev.detail) : '<span class="text-overlay0">-</span>'}</td>
+                    <td class="px-3 py-2 text-right text-xs text-overlay1 tabular-nums whitespace-nowrap">${ui.esc(fmtEventTime(ev.time))}</td>
+                </tr>`).join('')}</tbody>
+            </table>`;
             ui.icons(box);
         },
 
@@ -3458,6 +3499,7 @@ const app = {
         const header = document.querySelector('body > header');
         header.hidden = bare;
         header.classList.toggle('hidden', bare);
+        header.classList.toggle('flex', !bare);
         if (!bare) header.querySelector('a')?.setAttribute('href', `#/${app.home()}`);
         const old = document.getElementById('view');
         const el = old.cloneNode(false);
